@@ -164,7 +164,7 @@ export class BattleView {
     }
   }
 
-  private setHint(msg: string | null, autoHideMs?: number): void {
+  private setHint(msg: string | null, autoHideMs?: number, showCancel = false): void {
     if (this.toastTimer) {
       window.clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -172,8 +172,18 @@ export class BattleView {
     if (!msg) {
       this.hintEl.style.display = 'none';
     } else {
-      this.hintEl.style.display = 'block';
-      this.hintEl.textContent = msg;
+      this.hintEl.style.display = 'flex';
+      this.hintEl.innerHTML = showCancel
+        ? `<span>${msg}</span><button class="btn danger" id="btn-cancel-deploy" style="padding:2px 6px;font-size:10px;">✕ 取消</button>`
+        : `<span>${msg}</span>`;
+      if (showCancel) {
+        document.getElementById('btn-cancel-deploy')?.addEventListener('click', () => {
+          this.renderer.overlay.selectedCardDefId = null;
+          this.renderer.overlay.pendingDeploy = null;
+          this.setHint(null);
+          this.renderDeck();
+        });
+      }
       if (autoHideMs) {
         this.toastTimer = window.setTimeout(() => {
           this.hintEl.style.display = 'none';
@@ -268,7 +278,7 @@ export class BattleView {
           this.renderer.overlay.pendingDeploy = null;
           this.renderer.overlay.inspectedOperatorUid = null;
           this.inspectorEl.style.display = 'none';
-          this.setHint(`已选中【${def.name}】— 点击高亮地块部署（右键取消）`);
+          this.setHint(`已选中【${def.name}】— 点击高亮地块部署`, undefined, true);
         }
         this.renderDeck();
       });
@@ -452,7 +462,7 @@ export class BattleView {
         if (check.ok) {
           this.renderer.overlay.pendingDeploy = { defId, col: grid.col, row: grid.row, facing: 'right' };
           pointerDownOnPending = true;
-          this.setHint('拖动选择朝向并松开（或点击确定）');
+          this.setHint('拖动选择朝向并松开（或点方向确认）', undefined, true);
         } else if (check.reason) {
           this.setHint(`无法部署：${check.reason}`, 1800);
         }

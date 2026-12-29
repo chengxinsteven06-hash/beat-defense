@@ -41,6 +41,12 @@ body,
   align-items: center;
   justify-content: center;
   background: radial-gradient(circle at 50% 45%, #121c35 0%, #050811 85%);
+  touch-action: none;
+}
+
+#canvas-container canvas {
+  touch-action: none;
+  -webkit-touch-callout: none;
 }
 
 #ui-root {
@@ -222,7 +228,7 @@ body,
 .inspector-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
 
 .deploy-hint {
-  pointer-events: none;
+  pointer-events: auto;
   position: absolute;
   top: 54px;
   left: 50%;
@@ -230,10 +236,15 @@ body,
   background: rgba(10, 18, 36, 0.94);
   border: 1px solid var(--accent-cyan);
   color: var(--accent-cyan);
-  padding: 5px 14px;
+  padding: 5px 12px;
   border-radius: 4px;
   font-size: 12px;
   z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 92vw;
+  white-space: nowrap;
 }
 
 .overlay-banner {
@@ -781,6 +792,129 @@ body,
 .setting-row input[type='range'] {
   width: 220px;
   accent-color: var(--accent-cyan);
+}
+
+/* ==================== MOBILE / SMALL SCREEN RESPONSIVE ==================== */
+@media (max-width: 920px), (max-height: 540px) {
+  .hud-top {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+
+  .hud-group {
+    gap: 4px;
+  }
+
+  .hud-pill {
+    padding: 2px 6px;
+    font-size: 10px;
+    gap: 3px;
+  }
+
+  .btn {
+    padding: 4px 7px;
+    font-size: 10px;
+  }
+
+  .hud-bottom {
+    padding: 4px 8px 6px;
+    gap: 4px;
+  }
+
+  .operator-deck {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+
+  .op-card {
+    width: 88px;
+    flex-shrink: 0;
+    padding: 4px;
+  }
+
+  .op-card-sprite {
+    width: 22px;
+    height: 22px;
+  }
+
+  .op-name {
+    font-size: 10px;
+  }
+
+  .op-meta {
+    font-size: 9px;
+  }
+
+  .sequencer-strip {
+    gap: 2px;
+  }
+
+  .seq-cell {
+    height: 12px;
+  }
+
+  .seq-pip {
+    width: 3px;
+    height: 7px;
+  }
+
+  .beat-guide-bar {
+    height: 6px;
+  }
+
+  .inspector-panel {
+    top: 42px;
+    right: 8px;
+    width: 210px;
+    padding: 8px;
+    gap: 5px;
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+  }
+
+  .deploy-hint {
+    top: 40px;
+    font-size: 10px;
+    padding: 3px 8px;
+  }
+
+  .hub-header {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .hub-brand h1 {
+    font-size: 14px;
+  }
+
+  .hub-sub {
+    display: none;
+  }
+
+  .hub-body {
+    padding: 10px;
+  }
+
+  .title-card {
+    padding: 18px 14px;
+  }
+
+  .title-logo {
+    font-size: 22px;
+  }
+
+  .title-sprite {
+    width: 34px;
+    height: 34px;
+  }
+
+  .rogue-map-grid {
+    overflow-x: auto;
+    grid-template-columns: repeat(5, minmax(110px, 1fr));
+  }
 }
 
 

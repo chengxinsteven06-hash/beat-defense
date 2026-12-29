@@ -1,7 +1,9 @@
 import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import type { GameEngine } from '../game/engine';
-import type { GridPos, TileType } from '../types/game';
+import type { Direction, GridPos, OperatorInstance, TileType } from '../types/game';
+import { GridMap } from '../game/grid';
 import { getEnemyDef } from '../data/enemies';
+import { getOperatorDef } from '../data/operators';
 
 export const VIRTUAL_WIDTH = 640;
 export const VIRTUAL_HEIGHT = 360;
@@ -62,22 +64,67 @@ const THEMES: Record<'harbor' | 'foundry' | 'spire', ThemePalette> = {
   },
 };
 
+interface ActiveVfx {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  color: number;
+  kind: string;
+  extraPoints?: Array<{ x: number; y: number }>;
+  radius?: number;
+  life: number;
+  maxLife: number;
+}
+
+interface FloatingLabel {
+  textObj: Text;
+  x: number;
+  y: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface RenderOverlayState {
+  selectedCardDefId: string | null;
+  hoverGrid: GridPos | null;
+  pendingDeploy: { defId: string; col: number; row: number; facing: Direction } | null;
+  inspectedOperatorUid: string | null;
+}
+
 export class GameRenderer {
   app!: Application;
   private root = new Container();
   private mapLayer = new Container();
+  private highlightLayer = new Container();
   private entityLayer = new Container();
   private vfxLayer = new Container();
+  private textLayer = new Container();
 
   private mapGraphics = new Graphics();
   private pulseGraphics = new Graphics();
+  private highlightGraphics = new Graphics();
   private entityGraphics = new Graphics();
+  private vfxGraphics = new Graphics();
+
+  private activeVfx: ActiveVfx[] = [];
+  private floatingLabels: FloatingLabel[] = [];
 
   tileSize = 36;
   offsetX = 0;
   offsetY = 0;
   private beatPulse = 0;
+  private shakeTime = 0;
+  private shakeIntensity = 0;
   private initialized = false;
+
+  overlay: RenderOverlayState = {
+    selectedCardDefId: null,
+    hoverGrid: null,
+    pendingDeploy: null,
+    inspectedOperatorUid: null,
+  };
 
   async init(container: HTMLElement): Promise<void> {
     this.app = new Application();
@@ -99,42 +146,106 @@ export class GameRenderer {
     container.appendChild(canvas);
 
     this.mapLayer.addChild(this.mapGraphics, this.pulseGraphics);
+    this.highlightLayer.addChild(this.highlightGraphics);
     this.entityLayer.addChild(this.entityGraphics);
-    this.root.addChild(this.mapLayer, this.entityLayer, this.vfxLayer);
+    this.vfxLayer.addChild(this.vfxGraphics);
+    this.root.addChild(
+      this.mapLayer,
+      this.highlightLayer,
+      this.entityLayer,
+      this.vfxLayer,
+      this.textLayer,
+    );
     this.app.stage.addChild(this.root);
 
     this.initialized = true;
   }
 
   triggerBeatPulse(isDownbeat: boolean): void {
-    this.beatPulse = isDownbeat ? 1.0 : 0.55;
+    this.beatPulse = isDownbeat ? 1.0 : 0.52;
+  }
+
+  triggerShake(intensity: number, durationMs: number): void {
+    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+    this.shakeTime = Math.max(this.shakeTime, durationMs / 1000);
+  }
+
+  spawnProjectileVfx(payload: {
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    color: string;
+    kind: string;
+    extraPoints?: Array<{ x: number; y: number }>;
+    radius?: number;
+  }): void {
+    const maxLife = payload.kind === 'lightning' ? 0.24 : payload.kind === 'slam' ? 0.28 : 0.2;
+    this.activeVfx.push({
+      fromX: payload.fromX,
+      fromY: payload.fromY,
+      toX: payload.toX,
+      toY: payload.toY,
+      color: parseInt(payload.color.replace('#', ''), 16),
+      kind: payload.kind,
+      extraPoints: payload.extraPoints,
+      radius: payload.radius,
+      life: maxLife,
+      maxLife,
+    });
+  }
+
+  spawnFloatingText(gridX: number, gridY: number, text: string, color: string, scale = 1): void {
+    if (!this.initialized) return;
+    const style = new TextStyle({
+      fontFamily: '"JetBrains Mono", Consolas, monospace',
+      fontSize: Math.round(9 * scale),
+      fontWeight: 'bold',
+      fill: color,
+      stroke: { color: 0x05070e, width: 2 },
+    });
+    const textObj = new Text({ text, style });
+    textObj.anchor.set(0.5);
+    const px = this.offsetX + gridX * this.tileSize;
+    const py = this.offsetY + gridY * this.tileSize;
+    textObj.position.set(px, py);
+    this.textLayer.addChild(textObj);
+    this.floatingLabels.push({
+      textObj,
+      x: px,
+      y: py,
+      vy: -22,
+      life: 0.65,
+      maxLife: 0.65,
+    });
+  }
+
+  clearVfx(): void {
+    this.activeVfx = [];
+    for (const lbl of this.floatingLabels) {
+      this.textLayer.removeChild(lbl.textObj);
+      lbl.textObj.destroy();
+    }
+    this.floatingLabels = [];
   }
 
   computeLayout(engine: GameEngine): void {
     if (!engine.map) return;
     const availW = VIRTUAL_WIDTH - 24;
-    const availH = VIRTUAL_HEIGHT - 96; // Reserve top HUD + bottom sequencer strip
+    const availH = VIRTUAL_HEIGHT - 118; // Reserve top HUD + bottom deck & sequencer
     this.tileSize = Math.floor(
-      Math.min(availW / engine.map.cols, availH / engine.map.rows, 42),
+      Math.min(availW / engine.map.cols, availH / engine.map.rows, 38),
     );
     const mapW = this.tileSize * engine.map.cols;
     const mapH = this.tileSize * engine.map.rows;
     this.offsetX = Math.floor((VIRTUAL_WIDTH - mapW) / 2);
-    this.offsetY = Math.floor((VIRTUAL_HEIGHT - 74 - mapH) / 2) + 26;
+    this.offsetY = Math.floor((VIRTUAL_HEIGHT - 96 - mapH) / 2) + 28;
   }
 
-  gridToPixel(col: number, row: number): { x: number; y: number } {
-    return {
-      x: this.offsetX + col * this.tileSize,
-      y: this.offsetY + row * this.tileSize,
-    };
-  }
-
-  clientToGrid(clientX: number, clientY: number): GridPos | null {
+  clientToVirtual(clientX: number, clientY: number): { vx: number; vy: number } | null {
     if (!this.initialized) return null;
     const rect = this.app.canvas.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
-    // Account for object-fit: contain aspect ratio
     const canvasAspect = VIRTUAL_WIDTH / VIRTUAL_HEIGHT;
     const rectAspect = rect.width / rect.height;
     let drawW = rect.width;
@@ -148,11 +259,32 @@ export class GameRenderer {
       drawH = rect.width / canvasAspect;
       padY = (rect.height - drawH) / 2;
     }
-    const vx = ((clientX - rect.left - padX) / drawW) * VIRTUAL_WIDTH;
-    const vy = ((clientY - rect.top - padY) / drawH) * VIRTUAL_HEIGHT;
-    const col = Math.floor((vx - this.offsetX) / this.tileSize);
-    const row = Math.floor((vy - this.offsetY) / this.tileSize);
+    return {
+      vx: ((clientX - rect.left - padX) / drawW) * VIRTUAL_WIDTH,
+      vy: ((clientY - rect.top - padY) / drawH) * VIRTUAL_HEIGHT,
+    };
+  }
+
+  clientToGrid(clientX: number, clientY: number): GridPos | null {
+    const pt = this.clientToVirtual(clientX, clientY);
+    if (!pt) return null;
+    const col = Math.floor((pt.vx - this.offsetX) / this.tileSize);
+    const row = Math.floor((pt.vy - this.offsetY) / this.tileSize);
     return { col, row };
+  }
+
+  getDirectionFromTileToClient(col: number, row: number, clientX: number, clientY: number): Direction | null {
+    const pt = this.clientToVirtual(clientX, clientY);
+    if (!pt) return null;
+    const cx = this.offsetX + (col + 0.5) * this.tileSize;
+    const cy = this.offsetY + (row + 0.5) * this.tileSize;
+    const dx = pt.vx - cx;
+    const dy = pt.vy - cy;
+    if (Math.hypot(dx, dy) < 6) return null;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      return dx >= 0 ? 'right' : 'left';
+    }
+    return dy >= 0 ? 'down' : 'up';
   }
 
   render(engine: GameEngine, dtSeconds: number): void {
@@ -161,9 +293,21 @@ export class GameRenderer {
     this.beatPulse = Math.max(0, this.beatPulse - dtSeconds * 3.5);
     this.computeLayout(engine);
 
+    if (this.shakeTime > 0) {
+      this.shakeTime = Math.max(0, this.shakeTime - dtSeconds);
+      this.root.x = Math.round((Math.random() - 0.5) * 2 * this.shakeIntensity);
+      this.root.y = Math.round((Math.random() - 0.5) * 2 * this.shakeIntensity);
+    } else {
+      this.root.x = 0;
+      this.root.y = 0;
+      this.shakeIntensity = 0;
+    }
+
     const palette = THEMES[engine.stage?.theme ?? 'harbor'];
     this.drawMap(engine, palette);
+    this.drawHighlights(engine);
     this.drawEntities(engine);
+    this.drawVfx(dtSeconds);
   }
 
   private drawMap(engine: GameEngine, palette: ThemePalette): void {
@@ -172,7 +316,6 @@ export class GameRenderer {
     g.clear();
     pg.clear();
 
-    // Backdrop
     g.rect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT).fill(palette.bg);
 
     const ts = this.tileSize;
@@ -189,16 +332,14 @@ export class GameRenderer {
         } else if (tile === 'ground') {
           g.rect(x, y, ts, ts).fill(palette.ground);
           g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: palette.groundBorder, alpha: 0.7 });
-          // Small deployable diamond indicator
           g.rect(x + Math.floor(ts / 2) - 1, y + Math.floor(ts / 2) - 1, 2, 2).fill({ color: palette.accent, alpha: 0.25 });
         } else if (tile === 'high') {
-          // Elevated platform with 3D pixel bevel
           g.rect(x, y, ts, ts).fill(palette.high);
           g.rect(x + 2, y + 1, ts - 4, ts - 5).fill(palette.highTop);
-          g.rect(x + 2, y + 1, ts - 4, 2).fill({ color: 0xffffff, alpha: 0.16 });
+          g.rect(x + 2, y + 1, ts - 4, 2).fill({ color: 0xffffff, alpha: 0.18 });
         } else if (tile === 'road') {
           g.rect(x, y, ts, ts).fill(palette.road);
-          g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: 0x0b111d, alpha: 0.8 });
+          g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: 0x0b111d, alpha: 0.85 });
         } else if (tile === 'spawn') {
           g.rect(x, y, ts, ts).fill(palette.spawn);
           g.rect(x + 3, y + 3, ts - 6, ts - 6).stroke({ width: 2, color: 0xffb3c1 });
@@ -209,7 +350,7 @@ export class GameRenderer {
       }
     }
 
-    // Draw subtle path preview line + beat-synced pulse
+    // Beat-synced path line
     for (let i = 0; i < engine.map.spawns.length; i++) {
       const path = engine.map.getPath(i, 0, false);
       if (path.length >= 2) {
@@ -226,8 +367,101 @@ export class GameRenderer {
         pg.stroke({
           width: 2,
           color: palette.accent,
-          alpha: 0.14 + this.beatPulse * 0.25,
+          alpha: 0.12 + this.beatPulse * 0.25,
         });
+      }
+    }
+  }
+
+  private drawHighlights(engine: GameEngine): void {
+    const g = this.highlightGraphics;
+    g.clear();
+    const ts = this.tileSize;
+
+    // 1. Highlight deployable tiles when an operator card is selected
+    if (this.overlay.selectedCardDefId && !this.overlay.pendingDeploy) {
+      const def = getOperatorDef(this.overlay.selectedCardDefId);
+      for (let r = 0; r < engine.map.rows; r++) {
+        for (let c = 0; c < engine.map.cols; c++) {
+          if (engine.map.canPlace(c, r, def.placement) && !engine.getOperatorAt(c, r)) {
+            const x = this.offsetX + c * ts;
+            const y = this.offsetY + r * ts;
+            g.rect(x + 2, y + 2, ts - 4, ts - 4).fill({
+              color: 0x34d399,
+              alpha: 0.16 + this.beatPulse * 0.14,
+            });
+            g.rect(x + 2, y + 2, ts - 4, ts - 4).stroke({ width: 1, color: 0x34d399, alpha: 0.75 });
+          }
+        }
+      }
+
+      // Hover tile preview
+      const h = this.overlay.hoverGrid;
+      if (h && engine.map.isInBounds(h.col, h.row)) {
+        const ok = engine.canDeploy(def.id, h.col, h.row).ok;
+        const x = this.offsetX + h.col * ts;
+        const y = this.offsetY + h.row * ts;
+        g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({
+          width: 2,
+          color: ok ? 0x3ee8ff : 0xf43f5e,
+        });
+      }
+    }
+
+    // 2. Pending deployment facing & attack range preview
+    if (this.overlay.pendingDeploy) {
+      const pd = this.overlay.pendingDeploy;
+      const def = getOperatorDef(pd.defId);
+      const rangeTiles = GridMap.getAttackTiles(pd.col, pd.row, pd.facing, def.range);
+      for (const t of rangeTiles) {
+        if (!engine.map.isInBounds(t.col, t.row)) continue;
+        const x = this.offsetX + t.col * ts;
+        const y = this.offsetY + t.row * ts;
+        g.rect(x + 1, y + 1, ts - 2, ts - 2).fill({ color: 0x3ee8ff, alpha: 0.24 });
+        g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: 0x3ee8ff, alpha: 0.85 });
+      }
+
+      // Draw facing selector cross around pending tile
+      const cx = this.offsetX + (pd.col + 0.5) * ts;
+      const cy = this.offsetY + (pd.row + 0.5) * ts;
+      const opColor = parseInt(def.color.replace('#', ''), 16);
+      g.circle(cx, cy, ts * 0.42).fill({ color: opColor, alpha: 0.8 });
+      g.circle(cx, cy, ts * 0.42).stroke({ width: 2, color: 0xffffff });
+
+      const dirVecs: Record<Direction, { dx: number; dy: number }> = {
+        up: { dx: 0, dy: -1 },
+        right: { dx: 1, dy: 0 },
+        down: { dx: 0, dy: 1 },
+        left: { dx: -1, dy: 0 },
+      };
+      for (const dir of ['up', 'right', 'down', 'left'] as Direction[]) {
+        const v = dirVecs[dir];
+        const ax = cx + v.dx * ts * 0.85;
+        const ay = cy + v.dy * ts * 0.85;
+        const active = pd.facing === dir;
+        g.circle(ax, ay, active ? 6 : 4).fill({
+          color: active ? 0x3ee8ff : 0x1e293b,
+          alpha: 0.95,
+        });
+        g.circle(ax, ay, active ? 6 : 4).stroke({
+          width: 1.5,
+          color: active ? 0xffffff : 0x64748b,
+        });
+      }
+    }
+
+    // 3. Inspected operator attack range
+    if (this.overlay.inspectedOperatorUid) {
+      const op = engine.operators.find((o) => o.uid === this.overlay.inspectedOperatorUid);
+      if (op) {
+        const rangeTiles = engine.getOperatorAttackTiles(op);
+        for (const t of rangeTiles) {
+          if (!engine.map.isInBounds(t.col, t.row)) continue;
+          const x = this.offsetX + t.col * ts;
+          const y = this.offsetY + t.row * ts;
+          g.rect(x + 1, y + 1, ts - 2, ts - 2).fill({ color: 0xfbbf24, alpha: 0.16 });
+          g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: 0xfbbf24, alpha: 0.65 });
+        }
       }
     }
   }
@@ -239,25 +473,27 @@ export class GameRenderer {
     const ts = this.tileSize;
     const bounce = Math.round(this.beatPulse * 2);
 
+    // Draw deployed operators
+    for (const op of engine.operators) {
+      this.drawOperator(g, op, engine, ts, bounce);
+    }
+
+    // Draw enemies
     for (const enemy of engine.enemies) {
       const def = getEnemyDef(enemy.defId);
       const px = Math.round(this.offsetX + enemy.x * ts);
       const py = Math.round(this.offsetY + enemy.y * ts);
       const r = Math.max(5, Math.round(def.radius * ts));
 
-      // Shadow
       g.ellipse(px, py + r - 1, r * 0.85, Math.max(2, r * 0.35)).fill({ color: 0x000000, alpha: 0.45 });
 
-      // Pixelated enemy body
       const color = enemy.hitFlash > 0.1 ? 0xffffff : parseInt(def.color.replace('#', ''), 16);
       const accent = parseInt(def.accentColor.replace('#', ''), 16);
       g.rect(px - r, py - r - bounce, r * 2, r * 2).fill(color);
       g.rect(px - r + 2, py - r + 2 - bounce, r * 2 - 4, 3).fill(accent);
-      // Eyes
       g.rect(px - 3, py - 2 - bounce, 2, 2).fill(0x0b0d14);
       g.rect(px + 2, py - 2 - bounce, 2, 2).fill(0x0b0d14);
 
-      // HP bar
       const barW = Math.max(16, r * 2 + 4);
       const hpRatio = Math.max(0, enemy.hp / enemy.maxHp);
       g.rect(px - Math.floor(barW / 2), py - r - 6 - bounce, barW, 3).fill(0x111827);
@@ -265,20 +501,137 @@ export class GameRenderer {
     }
   }
 
+  private drawOperator(
+    g: Graphics,
+    op: OperatorInstance,
+    engine: GameEngine,
+    ts: number,
+    bounce: number,
+  ): void {
+    const def = getOperatorDef(op.defId);
+    const cx = Math.round(this.offsetX + (op.col + 0.5) * ts);
+    const cy = Math.round(this.offsetY + (op.row + 0.5) * ts);
+    const firedRecently = engine.clock.elapsedSeconds - op.lastFiredTime < 0.14;
+    const opBounce = firedRecently ? 3 : Math.round(bounce * 0.5);
+    const size = Math.round(ts * 0.34);
+
+    const color = parseInt(def.color.replace('#', ''), 16);
+    const accent = parseInt(def.accentColor.replace('#', ''), 16);
+
+    // Pedestal shadow + fire glow ring
+    if (firedRecently) {
+      g.circle(cx, cy, size + 5).fill({ color, alpha: 0.28 });
+    }
+    g.ellipse(cx, cy + size - 1, size * 0.9, 3).fill({ color: 0x000000, alpha: 0.5 });
+
+    // Pixel character body
+    g.rect(cx - size, cy - size - opBounce, size * 2, size * 2).fill(color);
+    g.rect(cx - size + 2, cy - size + 2 - opBounce, size * 2 - 4, size - 2).fill(accent);
+    g.rect(cx - size, cy - size - opBounce, size * 2, size * 2).stroke({
+      width: this.overlay.inspectedOperatorUid === op.uid ? 2 : 1,
+      color: this.overlay.inspectedOperatorUid === op.uid ? 0xfbbf24 : 0x090d16,
+    });
+
+    // Facing chevron
+    const dirOffsets: Record<Direction, { dx: number; dy: number }> = {
+      up: { dx: 0, dy: -size - 3 },
+      right: { dx: size + 3, dy: 0 },
+      down: { dx: 0, dy: size + 3 },
+      left: { dx: -size - 3, dy: 0 },
+    };
+    const d = dirOffsets[op.facing];
+    g.rect(cx + d.dx - 2, cy + d.dy - 2 - opBounce, 4, 4).fill(0x3ee8ff);
+
+    // HP bar
+    const barW = ts - 6;
+    const bx = cx - Math.floor(barW / 2);
+    const by = cy + size + 2;
+    g.rect(bx, by, barW, 3).fill(0x0b101d);
+    g.rect(bx, by, Math.round(barW * Math.max(0, op.hp / op.maxHp)), 3).fill(0x34d399);
+  }
+
+  private drawVfx(dtSeconds: number): void {
+    const g = this.vfxGraphics;
+    g.clear();
+    const ts = this.tileSize;
+
+    for (let i = this.activeVfx.length - 1; i >= 0; i--) {
+      const fx = this.activeVfx[i];
+      fx.life -= dtSeconds;
+      if (fx.life <= 0) {
+        this.activeVfx.splice(i, 1);
+        continue;
+      }
+
+      const alpha = fx.life / fx.maxLife;
+      const fx1 = this.offsetX + fx.fromX * ts;
+      const fy1 = this.offsetY + fx.fromY * ts;
+      const fx2 = this.offsetX + fx.toX * ts;
+      const fy2 = this.offsetY + fx.toY * ts;
+
+      if (fx.kind === 'lightning') {
+        const pts = [{ x: fx1, y: fy1 }];
+        if (fx.extraPoints && fx.extraPoints.length > 0) {
+          for (const p of fx.extraPoints) {
+            pts.push({ x: this.offsetX + p.x * ts, y: this.offsetY + p.y * ts });
+          }
+        } else {
+          pts.push({ x: fx2, y: fy2 });
+        }
+
+        for (let p = 0; p < pts.length - 1; p++) {
+          const a = pts[p];
+          const b = pts[p + 1];
+          const mx = (a.x + b.x) / 2 + (Math.random() - 0.5) * 10;
+          const my = (a.y + b.y) / 2 + (Math.random() - 0.5) * 10;
+          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({
+            width: 3,
+            color: fx.color,
+            alpha: alpha * 0.7,
+          });
+          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({
+            width: 1,
+            color: 0xffffff,
+            alpha,
+          });
+        }
+      } else if (fx.kind === 'arrow') {
+        const t = 1 - alpha;
+        const px = fx1 + (fx2 - fx1) * t;
+        const py = fy1 + (fy2 - fy1) * t;
+        g.moveTo(fx1, fy1).lineTo(px, py).stroke({ width: 2, color: fx.color, alpha: alpha * 0.85 });
+        g.circle(px, py, 2.5).fill({ color: 0xffffff, alpha });
+      } else if (fx.kind === 'slam') {
+        const r = (1 - alpha) * ts * 0.9 + 4;
+        g.circle(fx1, fy1, r).stroke({ width: 2, color: fx.color, alpha });
+      } else {
+        // slash
+        g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 3, color: fx.color, alpha });
+        g.circle(fx2, fy2, 4 * alpha).fill({ color: 0xffffff, alpha });
+      }
+    }
+
+    // Floating labels
+    for (let i = this.floatingLabels.length - 1; i >= 0; i--) {
+      const lbl = this.floatingLabels[i];
+      lbl.life -= dtSeconds;
+      if (lbl.life <= 0) {
+        this.textLayer.removeChild(lbl.textObj);
+        lbl.textObj.destroy();
+        this.floatingLabels.splice(i, 1);
+        continue;
+      }
+      lbl.y += lbl.vy * dtSeconds;
+      lbl.textObj.position.set(Math.round(lbl.x), Math.round(lbl.y));
+      lbl.textObj.alpha = Math.min(1, (lbl.life / lbl.maxLife) * 1.4);
+    }
+  }
+
   destroy(): void {
+    this.clearVfx();
     if (this.initialized) {
       this.app.destroy(true);
       this.initialized = false;
     }
   }
-}
-
-export const PIXEL_TEXT_STYLE = new TextStyle({
-  fontFamily: '"JetBrains Mono", Consolas, monospace',
-  fontSize: 10,
-  fill: 0xffffff,
-});
-
-export function createPixelText(content: string): Text {
-  return new Text({ text: content, style: PIXEL_TEXT_STYLE });
 }

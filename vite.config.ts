@@ -6,6 +6,14 @@ export default defineConfig({
     target: 'es2022',
     outDir: 'dist',
     assetsInlineLimit: 4096,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          pixi: ['pixi.js'],
+          tone: ['tone'],
+        },
+      },
+    },
   },
   server: {
     port: 5173,

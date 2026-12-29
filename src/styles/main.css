@@ -561,3 +561,226 @@ body,
   padding: 12px;
 }
 
+/* ==================== P5 PIXEL POLISH, TITLE, BEAT BAR & SETTINGS ==================== */
+.pixel-img {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.op-card {
+  width: 108px;
+}
+
+.op-card-mid {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.op-card-sprite {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  background: rgba(7, 11, 22, 0.65);
+  border-radius: 4px;
+}
+
+.roster-sprite {
+  width: 44px;
+  height: 44px;
+  background: #081020;
+  border: 1px solid #24375c;
+  border-radius: 6px;
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.boss-codex {
+  border-color: #be123c;
+}
+
+/* Live Beat Timing Guide Bar */
+.beat-guide-bar {
+  position: relative;
+  height: 8px;
+  max-width: 420px;
+  width: 100%;
+  margin: 0 auto;
+  background: #0a1224;
+  border: 1px solid #233860;
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.beat-guide-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  transform: translateX(-50%);
+  background: #fbbf24;
+  box-shadow: 0 0 8px #fbbf24;
+  z-index: 2;
+}
+
+.beat-guide-cursor {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-left: 3px solid var(--accent-cyan);
+  border-right: 3px solid var(--accent-cyan);
+  transition: background 0.04s ease;
+}
+
+.beat-guide-cursor.perfect-zone {
+  background: rgba(62, 232, 255, 0.32);
+  border-color: #fbbf24;
+}
+
+/* Skill Cut-In Banner */
+.skill-cutin {
+  pointer-events: none;
+  position: absolute;
+  left: 16px;
+  top: 58px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  background: linear-gradient(90deg, rgba(14, 24, 48, 0.96), rgba(37, 99, 235, 0.72));
+  border-left: 4px solid var(--accent-cyan);
+  border-radius: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  z-index: 12;
+  animation: cutinSlide 0.2s ease-out;
+}
+
+.skill-cutin.perfect {
+  background: linear-gradient(90deg, rgba(15, 25, 52, 0.98), rgba(6, 182, 212, 0.85));
+  border-left-color: var(--accent-gold);
+  box-shadow: 0 0 22px rgba(62, 232, 255, 0.55);
+}
+
+@keyframes cutinSlide {
+  from { transform: translateX(-28px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+/* Title Screen */
+.title-screen {
+  pointer-events: auto;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 35%, #182a54 0%, #060a14 75%);
+  padding: 20px;
+}
+
+.title-card {
+  max-width: 720px;
+  width: 100%;
+  background: rgba(10, 16, 33, 0.92);
+  border: 2px solid var(--accent-cyan);
+  border-radius: 12px;
+  padding: 32px 28px;
+  text-align: center;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.8), 0 0 40px rgba(62, 232, 255, 0.16);
+}
+
+.title-eq {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  height: 36px;
+  margin-bottom: 14px;
+}
+
+.eq-bar {
+  width: 8px;
+  height: 12px;
+  background: linear-gradient(180deg, #3ee8ff, #6366f1);
+  border-radius: 2px;
+  animation: eqPulse 0.9s infinite ease-in-out alternate;
+}
+
+@keyframes eqPulse {
+  0% { height: 6px; opacity: 0.45; }
+  100% { height: 34px; opacity: 1; }
+}
+
+.title-badge {
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: var(--accent-gold);
+  margin-bottom: 8px;
+}
+
+.title-logo {
+  font-size: 32px;
+  color: var(--accent-cyan);
+  text-shadow: 0 0 20px rgba(62, 232, 255, 0.45);
+  margin-bottom: 10px;
+}
+
+.title-sub {
+  font-size: 13px;
+  color: #cbd5e1;
+  line-height: 1.6;
+  margin-bottom: 18px;
+}
+
+.title-sprites {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.title-sprite {
+  width: 48px;
+  height: 48px;
+  background: rgba(15, 25, 48, 0.8);
+  border: 1px solid #2b4475;
+  border-radius: 8px;
+  padding: 4px;
+}
+
+.title-stats {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.hub-toast {
+  background: rgba(16, 185, 129, 0.2);
+  border-bottom: 1px solid #34d399;
+  color: #a7f3d0;
+  text-align: center;
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+.setting-row input[type='range'] {
+  width: 220px;
+  accent-color: var(--accent-cyan);
+}
+
+

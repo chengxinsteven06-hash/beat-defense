@@ -1,9 +1,10 @@
-import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
+import { Application, Container, Graphics, Sprite, Text, TextStyle } from 'pixi.js';
 import type { GameEngine } from '../game/engine';
 import type { Direction, GridPos, OperatorInstance, TileType } from '../types/game';
 import { GridMap } from '../game/grid';
 import { getEnemyDef } from '../data/enemies';
 import { getOperatorDef } from '../data/operators';
+import { getEnemyTexture, getOperatorTexture } from './pixelSprites';
 
 export const VIRTUAL_WIDTH = 640;
 export const VIRTUAL_HEIGHT = 360;
@@ -20,47 +21,51 @@ interface ThemePalette {
   spawn: number;
   goal: number;
   accent: number;
+  ambientColor: number;
 }
 
 const THEMES: Record<'harbor' | 'foundry' | 'spire', ThemePalette> = {
   harbor: {
-    bg: 0x0b1020,
-    wall: 0x161f33,
-    wallTop: 0x243352,
-    ground: 0x1e2c44,
+    bg: 0x080d1a,
+    wall: 0x131b2e,
+    wallTop: 0x223254,
+    ground: 0x1c2a42,
     groundBorder: 0x355078,
-    high: 0x2f4368,
-    highTop: 0x4b6a9e,
-    road: 0x162134,
+    high: 0x2c4066,
+    highTop: 0x4c6ea8,
+    road: 0x121c2e,
     spawn: 0xc8374b,
     goal: 0x2890e8,
     accent: 0x3ee8ff,
+    ambientColor: 0x3ee8ff,
   },
   foundry: {
-    bg: 0x140d10,
-    wall: 0x291a1d,
-    wallTop: 0x43292e,
-    ground: 0x332224,
-    groundBorder: 0x623d3f,
-    high: 0x4d3032,
-    highTop: 0x7b4a46,
-    road: 0x231719,
+    bg: 0x130b0e,
+    wall: 0x27171a,
+    wallTop: 0x45282d,
+    ground: 0x322023,
+    groundBorder: 0x693e40,
+    high: 0x4c2e30,
+    highTop: 0x804b46,
+    road: 0x1f1416,
     spawn: 0xe6492d,
     goal: 0x38bdf8,
     accent: 0xff9a3c,
+    ambientColor: 0xff7b33,
   },
   spire: {
-    bg: 0x0d0a1a,
-    wall: 0x1e1636,
-    wallTop: 0x35275c,
-    ground: 0x251c42,
-    groundBorder: 0x4c3a80,
-    high: 0x3a2c66,
-    highTop: 0x6550a8,
-    road: 0x18122b,
+    bg: 0x0b0817,
+    wall: 0x1b1333,
+    wallTop: 0x33245c,
+    ground: 0x221940,
+    groundBorder: 0x513b8c,
+    high: 0x382866,
+    highTop: 0x684fb0,
+    road: 0x150f29,
     spawn: 0xe11d74,
     goal: 0x34d399,
     accent: 0xc084fc,
+    ambientColor: 0xc084fc,
   },
 };
 
@@ -75,6 +80,27 @@ interface ActiveVfx {
   radius?: number;
   life: number;
   maxLife: number;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: number;
+  life: number;
+  maxLife: number;
+  gravity: number;
+}
+
+interface AmbientMote {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
 }
 
 interface FloatingLabel {
@@ -98,23 +124,31 @@ export class GameRenderer {
   private root = new Container();
   private mapLayer = new Container();
   private highlightLayer = new Container();
-  private entityLayer = new Container();
+  private entityBackGraphics = new Graphics();
+  private spriteContainer = new Container();
+  private entityFrontGraphics = new Graphics();
   private vfxLayer = new Container();
   private textLayer = new Container();
 
   private mapGraphics = new Graphics();
   private pulseGraphics = new Graphics();
   private highlightGraphics = new Graphics();
-  private entityGraphics = new Graphics();
   private vfxGraphics = new Graphics();
+  private particleGraphics = new Graphics();
+
+  private operatorSprites = new Map<string, Sprite>();
+  private enemySprites = new Map<string, Sprite>();
 
   private activeVfx: ActiveVfx[] = [];
+  private particles: Particle[] = [];
+  private ambientMotes: AmbientMote[] = [];
   private floatingLabels: FloatingLabel[] = [];
 
   tileSize = 36;
   offsetX = 0;
   offsetY = 0;
   private beatPulse = 0;
+  private animTime = 0;
   private shakeTime = 0;
   private shakeIntensity = 0;
   private initialized = false;
@@ -133,7 +167,7 @@ export class GameRenderer {
     await this.app.init({
       width: VIRTUAL_WIDTH,
       height: VIRTUAL_HEIGHT,
-      backgroundColor: 0x0b1020,
+      backgroundColor: 0x080d1a,
       antialias: false,
       roundPixels: true,
       resolution: 1,
@@ -149,16 +183,29 @@ export class GameRenderer {
 
     this.mapLayer.addChild(this.mapGraphics, this.pulseGraphics);
     this.highlightLayer.addChild(this.highlightGraphics);
-    this.entityLayer.addChild(this.entityGraphics);
-    this.vfxLayer.addChild(this.vfxGraphics);
+    this.vfxLayer.addChild(this.vfxGraphics, this.particleGraphics);
     this.root.addChild(
       this.mapLayer,
       this.highlightLayer,
-      this.entityLayer,
+      this.entityBackGraphics,
+      this.spriteContainer,
+      this.entityFrontGraphics,
       this.vfxLayer,
       this.textLayer,
     );
     this.app.stage.addChild(this.root);
+
+    // Seed ambient background motes
+    for (let i = 0; i < 36; i++) {
+      this.ambientMotes.push({
+        x: Math.random() * VIRTUAL_WIDTH,
+        y: Math.random() * VIRTUAL_HEIGHT,
+        vx: (Math.random() - 0.5) * 10,
+        vy: -8 - Math.random() * 14,
+        size: Math.random() > 0.7 ? 2 : 1,
+        alpha: 0.15 + Math.random() * 0.35,
+      });
+    }
 
     this.initialized = true;
   }
@@ -171,6 +218,38 @@ export class GameRenderer {
     if (!this.enableScreenShake) return;
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
     this.shakeTime = Math.max(this.shakeTime, durationMs / 1000);
+  }
+
+  spawnParticles(
+    gridX: number,
+    gridY: number,
+    colorHex: string | number,
+    count = 8,
+    speed = 48,
+    gravity = 60,
+  ): void {
+    const color =
+      typeof colorHex === 'string' ? parseInt(colorHex.replace('#', ''), 16) : colorHex;
+    const px = this.offsetX + gridX * this.tileSize;
+    const py = this.offsetY + gridY * this.tileSize;
+
+    for (let i = 0; i < count; i++) {
+      if (this.particles.length > 260) this.particles.shift();
+      const angle = Math.random() * Math.PI * 2;
+      const spd = speed * (0.4 + Math.random() * 0.85);
+      const maxLife = 0.25 + Math.random() * 0.32;
+      this.particles.push({
+        x: px + (Math.random() - 0.5) * 6,
+        y: py + (Math.random() - 0.5) * 6,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd - 14,
+        size: Math.random() > 0.5 ? 2 : 3,
+        color,
+        life: maxLife,
+        maxLife,
+        gravity,
+      });
+    }
   }
 
   spawnProjectileVfx(payload: {
@@ -201,6 +280,22 @@ export class GameRenderer {
       life: maxLife,
       maxLife,
     });
+
+    // Accompanying impact particles!
+    if (payload.kind === 'mortar') {
+      this.spawnParticles(payload.toX, payload.toY, '#fb923c', 16, 72, 95);
+      this.spawnParticles(payload.toX, payload.toY, '#fef08a', 8, 52, 40);
+    } else if (payload.kind === 'ice') {
+      this.spawnParticles(payload.toX, payload.toY, '#67e8f9', 8, 42, 30);
+    } else if (payload.kind === 'poison') {
+      this.spawnParticles(payload.toX, payload.toY, '#a3e635', 7, 25, -35);
+    } else if (payload.kind === 'lightning') {
+      this.spawnParticles(payload.toX, payload.toY, '#3ee8ff', 8, 65, 20);
+    } else if (payload.kind === 'heal') {
+      this.spawnParticles(payload.toX, payload.toY, '#34d399', 6, 22, -30);
+    } else {
+      this.spawnParticles(payload.toX, payload.toY, payload.color, 5, 45, 55);
+    }
   }
 
   spawnFloatingText(gridX: number, gridY: number, text: string, color: string, scale = 1): void {
@@ -238,11 +333,22 @@ export class GameRenderer {
 
   clearVfx(): void {
     this.activeVfx = [];
+    this.particles = [];
     for (const lbl of this.floatingLabels) {
       this.textLayer.removeChild(lbl.textObj);
       lbl.textObj.destroy();
     }
     this.floatingLabels = [];
+    for (const sp of this.operatorSprites.values()) {
+      this.spriteContainer.removeChild(sp);
+      sp.destroy();
+    }
+    this.operatorSprites.clear();
+    for (const sp of this.enemySprites.values()) {
+      this.spriteContainer.removeChild(sp);
+      sp.destroy();
+    }
+    this.enemySprites.clear();
   }
 
   computeLayout(engine: GameEngine): void {
@@ -306,6 +412,7 @@ export class GameRenderer {
   render(engine: GameEngine, dtSeconds: number): void {
     if (!this.initialized || !engine.map) return;
 
+    this.animTime += dtSeconds;
     this.beatPulse = Math.max(0, this.beatPulse - dtSeconds * 3.5);
     this.computeLayout(engine);
 
@@ -320,19 +427,35 @@ export class GameRenderer {
     }
 
     const palette = THEMES[engine.stage?.theme ?? 'harbor'];
-    this.drawMap(engine, palette);
+    this.drawMap(engine, palette, dtSeconds);
     this.drawHighlights(engine);
     this.drawEntities(engine);
     this.drawVfx(dtSeconds);
   }
 
-  private drawMap(engine: GameEngine, palette: ThemePalette): void {
+  private drawMap(engine: GameEngine, palette: ThemePalette, dtSeconds: number): void {
     const g = this.mapGraphics;
     const pg = this.pulseGraphics;
     g.clear();
     pg.clear();
 
     g.rect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT).fill(palette.bg);
+
+    // Subtle animated ambient motes behind map
+    for (const m of this.ambientMotes) {
+      m.x += m.vx * dtSeconds;
+      m.y += m.vy * dtSeconds;
+      if (m.y < -4) {
+        m.y = VIRTUAL_HEIGHT + 4;
+        m.x = Math.random() * VIRTUAL_WIDTH;
+      }
+      if (m.x < 0) m.x = VIRTUAL_WIDTH;
+      if (m.x > VIRTUAL_WIDTH) m.x = 0;
+      g.rect(Math.round(m.x), Math.round(m.y), m.size, m.size).fill({
+        color: palette.ambientColor,
+        alpha: m.alpha * (0.6 + this.beatPulse * 0.5),
+      });
+    }
 
     const ts = this.tileSize;
     for (let r = 0; r < engine.map.rows; r++) {
@@ -344,28 +467,61 @@ export class GameRenderer {
 
         if (tile === 'wall') {
           g.rect(x, y, ts, ts).fill(palette.wall);
-          g.rect(x + 1, y + 1, ts - 2, ts - 5).fill(palette.wallTop);
+          g.rect(x + 1, y + 1, ts - 2, ts - 6).fill(palette.wallTop);
+          g.rect(x + 3, y + 3, 2, 2).fill({ color: 0xffffff, alpha: 0.1 });
+          g.rect(x + ts - 5, y + 3, 2, 2).fill({ color: 0xffffff, alpha: 0.1 });
         } else if (tile === 'ground') {
           g.rect(x, y, ts, ts).fill(palette.ground);
-          g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: palette.groundBorder, alpha: 0.7 });
-          g.rect(x + Math.floor(ts / 2) - 1, y + Math.floor(ts / 2) - 1, 2, 2).fill({ color: palette.accent, alpha: 0.25 });
+          // Textured stone bevel & corner rivets
+          g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: palette.groundBorder, alpha: 0.65 });
+          g.rect(x + 3, y + 3, 1, 1).fill({ color: palette.accent, alpha: 0.3 });
+          g.rect(x + ts - 4, y + ts - 4, 1, 1).fill({ color: palette.accent, alpha: 0.3 });
+          g.rect(x + Math.floor(ts / 2) - 1, y + Math.floor(ts / 2) - 1, 2, 2).fill({
+            color: palette.accent,
+            alpha: 0.22 + this.beatPulse * 0.16,
+          });
         } else if (tile === 'high') {
-          g.rect(x, y, ts, ts).fill(palette.high);
-          g.rect(x + 2, y + 1, ts - 4, ts - 5).fill(palette.highTop);
-          g.rect(x + 2, y + 1, ts - 4, 2).fill({ color: 0xffffff, alpha: 0.18 });
+          // 3D elevated pixel platform
+          g.rect(x, y, ts, ts).fill(palette.wall);
+          g.rect(x + 1, y + 1, ts - 2, ts - 5).fill(palette.high);
+          g.rect(x + 2, y + 2, ts - 4, ts - 8).fill(palette.highTop);
+          g.rect(x + 2, y + 2, ts - 4, 2).fill({ color: 0xffffff, alpha: 0.22 });
+          // Corner bracket accents
+          g.rect(x + 3, y + 4, 3, 1).fill({ color: palette.accent, alpha: 0.45 });
+          g.rect(x + ts - 6, y + 4, 3, 1).fill({ color: palette.accent, alpha: 0.45 });
         } else if (tile === 'road') {
           g.rect(x, y, ts, ts).fill(palette.road);
-          g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: 0x0b111d, alpha: 0.85 });
+          g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: 0x090e1a, alpha: 0.9 });
+          // Center groove dashed pixel
+          g.rect(x + Math.floor(ts / 2) - 2, y + Math.floor(ts / 2) - 1, 4, 2).fill({
+            color: palette.accent,
+            alpha: 0.12 + this.beatPulse * 0.15,
+          });
         } else if (tile === 'spawn') {
           g.rect(x, y, ts, ts).fill(palette.spawn);
-          g.rect(x + 3, y + 3, ts - 6, ts - 6).stroke({ width: 2, color: 0xffb3c1 });
+          g.rect(x + 3, y + 3, ts - 6, ts - 6).fill({ color: 0x450a19, alpha: 0.8 });
+          g.rect(x + 3, y + 3, ts - 6, ts - 6).stroke({
+            width: 2,
+            color: 0xffb3c1,
+            alpha: 0.65 + this.beatPulse * 0.35,
+          });
+          const pulseR = 4 + Math.round(this.beatPulse * 5);
+          g.circle(x + ts / 2, y + ts / 2, pulseR).stroke({ width: 1, color: 0xfda4af, alpha: 0.8 });
         } else if (tile === 'goal') {
           g.rect(x, y, ts, ts).fill(palette.goal);
-          g.rect(x + 3, y + 3, ts - 6, ts - 6).stroke({ width: 2, color: 0xb3e5ff });
+          g.rect(x + 3, y + 3, ts - 6, ts - 6).fill({ color: 0x0a2540, alpha: 0.8 });
+          g.rect(x + 3, y + 3, ts - 6, ts - 6).stroke({
+            width: 2,
+            color: 0xb3e5ff,
+            alpha: 0.65 + this.beatPulse * 0.35,
+          });
+          const pulseR = 4 + Math.round(this.beatPulse * 5);
+          g.circle(x + ts / 2, y + ts / 2, pulseR).stroke({ width: 1, color: 0x7dd3fc, alpha: 0.85 });
         }
       }
     }
 
+    // Animated beat-synced path lines
     for (let i = 0; i < engine.map.spawns.length; i++) {
       const path = engine.map.getPath(i, 0, false);
       if (path.length >= 2) {
@@ -382,7 +538,7 @@ export class GameRenderer {
         pg.stroke({
           width: 2,
           color: palette.accent,
-          alpha: 0.12 + this.beatPulse * 0.25,
+          alpha: 0.14 + this.beatPulse * 0.28,
         });
       }
     }
@@ -402,9 +558,9 @@ export class GameRenderer {
             const y = this.offsetY + r * ts;
             g.rect(x + 2, y + 2, ts - 4, ts - 4).fill({
               color: 0x34d399,
-              alpha: 0.16 + this.beatPulse * 0.14,
+              alpha: 0.16 + this.beatPulse * 0.15,
             });
-            g.rect(x + 2, y + 2, ts - 4, ts - 4).stroke({ width: 1, color: 0x34d399, alpha: 0.75 });
+            g.rect(x + 2, y + 2, ts - 4, ts - 4).stroke({ width: 1, color: 0x34d399, alpha: 0.8 });
           }
         }
       }
@@ -477,87 +633,113 @@ export class GameRenderer {
   }
 
   private drawEntities(engine: GameEngine): void {
-    const g = this.entityGraphics;
-    g.clear();
+    const bg = this.entityBackGraphics;
+    const fg = this.entityFrontGraphics;
+    bg.clear();
+    fg.clear();
 
     const ts = this.tileSize;
     const bounce = Math.round(this.beatPulse * 2);
 
+    // Sync operator pixel sprites
+    const activeOpUids = new Set<string>();
     for (const op of engine.operators) {
-      this.drawOperator(g, op, engine, ts, bounce);
+      activeOpUids.add(op.uid);
+      this.drawOperator(bg, fg, op, engine, ts, bounce);
+    }
+    for (const [uid, sp] of this.operatorSprites.entries()) {
+      if (!activeOpUids.has(uid)) {
+        this.spriteContainer.removeChild(sp);
+        sp.destroy();
+        this.operatorSprites.delete(uid);
+      }
     }
 
+    // Sync enemy pixel sprites
+    const activeEnemyUids = new Set<string>();
     for (const enemy of engine.enemies) {
+      activeEnemyUids.add(enemy.uid);
       const def = getEnemyDef(enemy.defId);
       const isFlying = def.traits.includes('flying');
       const isStealth = def.traits.includes('stealth') && !enemy.blockedByOperatorUid && enemy.revealedBeats <= 0;
       const isBoss = def.traits.includes('boss');
 
       const px = Math.round(this.offsetX + enemy.x * ts);
-      const py = Math.round(this.offsetY + enemy.y * ts) - (isFlying ? 7 : 0);
-      const r = Math.max(5, Math.round(def.radius * ts));
+      const bob = isFlying ? Math.round(Math.sin(this.animTime * 6 + enemy.x) * 2) : bounce;
+      const py = Math.round(this.offsetY + enemy.y * ts) - (isFlying ? 8 : 0);
+      const spriteSize = Math.round(ts * (isBoss ? 1.18 : def.radius * 2.8));
 
-      // Shadow
-      g.ellipse(px, py + r + (isFlying ? 7 : -1), r * 0.85, Math.max(2, r * 0.35)).fill({
+      // Ground shadow
+      bg.ellipse(px, py + spriteSize * 0.38 + (isFlying ? 8 : 0), spriteSize * 0.36, 3).fill({
         color: 0x000000,
-        alpha: isFlying ? 0.3 : 0.48,
+        alpha: isFlying ? 0.28 : 0.5,
       });
 
-      // Haste aura ring
       if (def.traits.includes('aura_haste')) {
-        g.circle(px, py, ts * 1.1).stroke({ width: 1, color: 0xfacc15, alpha: 0.25 + this.beatPulse * 0.2 });
+        bg.circle(px, py, ts * 1.15).stroke({ width: 1, color: 0xfacc15, alpha: 0.25 + this.beatPulse * 0.22 });
       }
-
-      const alpha = isStealth ? 0.35 : 1;
-      const color =
-        enemy.hitFlash > 0.1
-          ? 0xffffff
-          : enemy.freezeBeats > 0
-            ? 0x67e8f9
-            : parseInt(def.color.replace('#', ''), 16);
-      const accent = parseInt(def.accentColor.replace('#', ''), 16);
-
-      // Boss outer aura
       if (isBoss) {
-        g.circle(px, py - bounce, r + 4).stroke({
+        bg.circle(px, py - bob, spriteSize * 0.56).stroke({
           width: 2,
           color: enemy.phase === 2 ? 0xf43f5e : 0xfbbf24,
           alpha: 0.65 + this.beatPulse * 0.35,
         });
       }
 
-      g.rect(px - r, py - r - bounce, r * 2, r * 2).fill({ color, alpha });
-      g.rect(px - r + 2, py - r + 2 - bounce, r * 2 - 4, Math.max(3, Math.floor(r * 0.45))).fill({
-        color: accent,
-        alpha,
-      });
-      g.rect(px - 3, py - 2 - bounce, 2, 2).fill({ color: 0x0b0d14, alpha });
-      g.rect(px + 2, py - 2 - bounce, 2, 2).fill({ color: 0x0b0d14, alpha });
+      let sp = this.enemySprites.get(enemy.uid);
+      if (!sp) {
+        const tex = getEnemyTexture(enemy.defId);
+        if (tex) {
+          sp = new Sprite(tex);
+          sp.anchor.set(0.5);
+          this.spriteContainer.addChild(sp);
+          this.enemySprites.set(enemy.uid, sp);
+        }
+      }
+      if (sp) {
+        sp.width = spriteSize;
+        sp.height = spriteSize;
+        sp.position.set(px, py - bob);
+        sp.alpha = isStealth ? 0.32 : 1;
+        sp.tint = enemy.hitFlash > 0.12 ? 0xffffff : enemy.freezeBeats > 0 ? 0x67e8f9 : 0xffffff;
+        if (enemy.hitFlash > 0.15) {
+          fg.circle(px, py - bob, spriteSize * 0.42).fill({ color: 0xffffff, alpha: 0.5 });
+        }
+      }
 
-      // Status indicators (poison / slow)
+      // Status pips
       if (enemy.poisonBeats > 0) {
-        g.circle(px + r - 2, py - r + 2 - bounce, 2.5).fill(0x84cc16);
+        fg.circle(px + Math.floor(spriteSize * 0.32), py - Math.floor(spriteSize * 0.35) - bob, 2.5).fill(0xa3e635);
       }
       if (enemy.slowBeats > 0) {
-        g.circle(px - r + 2, py - r + 2 - bounce, 2.5).fill(0x38bdf8);
+        fg.circle(px - Math.floor(spriteSize * 0.32), py - Math.floor(spriteSize * 0.35) - bob, 2.5).fill(0x38bdf8);
       }
 
       // HP + Shield bar
-      const barW = Math.max(isBoss ? 34 : 18, r * 2 + 4);
+      const barW = Math.max(isBoss ? 36 : 18, Math.round(spriteSize * 0.85));
       const hpRatio = Math.max(0, enemy.hp / enemy.maxHp);
       const bx = px - Math.floor(barW / 2);
-      const by = py - r - 6 - bounce;
-      g.rect(bx, by, barW, isBoss ? 4 : 3).fill(0x111827);
-      g.rect(bx, by, Math.round(barW * hpRatio), isBoss ? 4 : 3).fill(isBoss ? 0xf43f5e : 0xef4444);
+      const by = py - Math.floor(spriteSize * 0.5) - 5 - bob;
+      fg.rect(bx, by, barW, isBoss ? 4 : 3).fill(0x090d16);
+      fg.rect(bx, by, Math.round(barW * hpRatio), isBoss ? 4 : 3).fill(isBoss ? 0xf43f5e : 0xef4444);
       if (enemy.shield > 0) {
         const shRatio = Math.min(1, enemy.shield / enemy.maxHp);
-        g.rect(bx, by - 2, Math.round(barW * shRatio), 2).fill(0x60a5fa);
+        fg.rect(bx, by - 2, Math.round(barW * shRatio), 2).fill(0x60a5fa);
+      }
+    }
+
+    for (const [uid, sp] of this.enemySprites.entries()) {
+      if (!activeEnemyUids.has(uid)) {
+        this.spriteContainer.removeChild(sp);
+        sp.destroy();
+        this.enemySprites.delete(uid);
       }
     }
   }
 
   private drawOperator(
-    g: Graphics,
+    bg: Graphics,
+    fg: Graphics,
     op: OperatorInstance,
     engine: GameEngine,
     ts: number,
@@ -570,68 +752,79 @@ export class GameRenderer {
     const skillOn = op.skillActiveRemainingBeats > 0;
     const skillReady = op.sp >= op.maxSp && !skillOn;
     const opBounce = firedRecently ? 3 : Math.round(bounce * 0.5);
-    const size = Math.round(ts * 0.34);
-
+    const spriteSize = Math.round(ts * 0.92);
     const color = parseInt(def.color.replace('#', ''), 16);
-    const accent = parseInt(def.accentColor.replace('#', ''), 16);
 
-    // Skill-ready pulsing gold halo / Active skill cyan-gold aura
+    // Aura / selection / skill rings behind sprite
     if (skillOn) {
-      g.circle(cx, cy, size + 6).fill({ color: 0x3ee8ff, alpha: 0.25 + this.beatPulse * 0.2 });
-      g.circle(cx, cy, size + 6).stroke({ width: 1.5, color: 0xfbbf24, alpha: 0.9 });
+      bg.circle(cx, cy, ts * 0.48).fill({ color: 0x3ee8ff, alpha: 0.24 + this.beatPulse * 0.2 });
+      bg.circle(cx, cy, ts * 0.48).stroke({ width: 1.5, color: 0xfbbf24, alpha: 0.95 });
     } else if (skillReady) {
-      g.circle(cx, cy, size + 4 + Math.round(this.beatPulse * 2)).stroke({
+      bg.circle(cx, cy, ts * 0.44 + Math.round(this.beatPulse * 2)).stroke({
         width: 1.5,
         color: 0xfbbf24,
-        alpha: 0.75 + this.beatPulse * 0.25,
+        alpha: 0.78 + this.beatPulse * 0.22,
       });
     } else if (firedRecently) {
-      g.circle(cx, cy, size + 4).fill({ color, alpha: 0.28 });
+      bg.circle(cx, cy, ts * 0.42).fill({ color, alpha: 0.3 });
     }
 
-    g.ellipse(cx, cy + size - 1, size * 0.9, 3).fill({ color: 0x000000, alpha: 0.5 });
+    if (this.overlay.inspectedOperatorUid === op.uid) {
+      bg.rect(cx - ts / 2 + 1, cy - ts / 2 + 1, ts - 2, ts - 2).stroke({ width: 2, color: 0xfbbf24 });
+    }
 
-    // Body
-    g.rect(cx - size, cy - size - opBounce, size * 2, size * 2).fill(color);
-    g.rect(cx - size + 2, cy - size + 2 - opBounce, size * 2 - 4, size - 2).fill(accent);
-    g.rect(cx - size, cy - size - opBounce, size * 2, size * 2).stroke({
-      width: this.overlay.inspectedOperatorUid === op.uid ? 2 : 1,
-      color: this.overlay.inspectedOperatorUid === op.uid ? 0xfbbf24 : 0x090d16,
-    });
+    bg.ellipse(cx, cy + spriteSize * 0.36, spriteSize * 0.34, 3).fill({ color: 0x000000, alpha: 0.55 });
 
-    // Shield ring
+    let sp = this.operatorSprites.get(op.uid);
+    if (!sp) {
+      const tex = getOperatorTexture(op.defId);
+      if (tex) {
+        sp = new Sprite(tex);
+        sp.anchor.set(0.5);
+        this.spriteContainer.addChild(sp);
+        this.operatorSprites.set(op.uid, sp);
+      }
+    }
+    if (sp) {
+      sp.width = spriteSize;
+      sp.height = spriteSize;
+      sp.scale.x = Math.abs(sp.scale.x) * (op.facing === 'left' ? -1 : 1);
+      sp.position.set(cx, cy - 2 - opBounce);
+    }
+
     if (op.shield > 0) {
-      g.circle(cx, cy - opBounce, size + 2).stroke({ width: 1.5, color: 0x60a5fa, alpha: 0.85 });
+      fg.circle(cx, cy - opBounce, ts * 0.44).stroke({ width: 1.5, color: 0x60a5fa, alpha: 0.85 });
     }
 
-    // Facing pip
+    // Facing chevron
     const dirOffsets: Record<Direction, { dx: number; dy: number }> = {
-      up: { dx: 0, dy: -size - 3 },
-      right: { dx: size + 3, dy: 0 },
-      down: { dx: 0, dy: size + 3 },
-      left: { dx: -size - 3, dy: 0 },
+      up: { dx: 0, dy: -Math.round(ts * 0.42) },
+      right: { dx: Math.round(ts * 0.42), dy: 0 },
+      down: { dx: 0, dy: Math.round(ts * 0.42) },
+      left: { dx: -Math.round(ts * 0.42), dy: 0 },
     };
     const d = dirOffsets[op.facing];
-    g.rect(cx + d.dx - 2, cy + d.dy - 2 - opBounce, 4, 4).fill(0x3ee8ff);
+    fg.rect(cx + d.dx - 2, cy + d.dy - 2, 4, 4).fill(0x3ee8ff);
 
-    // HP bar + SP bar
+    // HP & SP bars
     const barW = ts - 6;
     const bx = cx - Math.floor(barW / 2);
-    const by = cy + size + 2;
-    g.rect(bx, by, barW, 3).fill(0x0b101d);
-    g.rect(bx, by, Math.round(barW * Math.max(0, op.hp / op.maxHp)), 3).fill(0x34d399);
+    const by = cy + Math.floor(ts * 0.36);
+    fg.rect(bx, by, barW, 3).fill(0x090d16);
+    fg.rect(bx, by, Math.round(barW * Math.max(0, op.hp / op.maxHp)), 3).fill(0x34d399);
 
-    // SP bar right below HP
     const spRatio = skillOn ? 1 : Math.min(1, op.sp / Math.max(1, op.maxSp));
-    g.rect(bx, by + 3, barW, 2).fill(0x0b101d);
-    g.rect(bx, by + 3, Math.round(barW * spRatio), 2).fill(
+    fg.rect(bx, by + 3, barW, 2).fill(0x090d16);
+    fg.rect(bx, by + 3, Math.round(barW * spRatio), 2).fill(
       skillOn ? 0x3ee8ff : skillReady ? 0xfbbf24 : 0x818cf8,
     );
   }
 
   private drawVfx(dtSeconds: number): void {
     const g = this.vfxGraphics;
+    const pg = this.particleGraphics;
     g.clear();
+    pg.clear();
     const ts = this.tileSize;
 
     for (let i = this.activeVfx.length - 1; i >= 0; i--) {
@@ -662,13 +855,13 @@ export class GameRenderer {
           const b = pts[p + 1];
           const mx = (a.x + b.x) / 2 + (Math.random() - 0.5) * 10;
           const my = (a.y + b.y) / 2 + (Math.random() - 0.5) * 10;
-          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({ width: 3, color: fx.color, alpha: alpha * 0.7 });
+          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({ width: 3, color: fx.color, alpha: alpha * 0.72 });
           g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({ width: 1, color: 0xffffff, alpha });
         }
       } else if (fx.kind === 'laser') {
-        g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 5, color: fx.color, alpha: alpha * 0.55 });
+        g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 6, color: fx.color, alpha: alpha * 0.45 });
         g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 2, color: 0xffffff, alpha });
-        g.circle(fx2, fy2, 4).fill({ color: fx.color, alpha });
+        g.circle(fx2, fy2, 4.5).fill({ color: fx.color, alpha });
       } else if (fx.kind === 'mortar') {
         const rad = (fx.radius ?? 1.3) * ts * (1 - alpha * 0.55);
         g.circle(fx2, fy2, rad).fill({ color: fx.color, alpha: alpha * 0.28 });
@@ -704,6 +897,22 @@ export class GameRenderer {
       }
     }
 
+    // Update & render pixel particles
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dtSeconds;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.vy += p.gravity * dtSeconds;
+      p.x += p.vx * dtSeconds;
+      p.y += p.vy * dtSeconds;
+      const alpha = Math.max(0, p.life / p.maxLife);
+      pg.rect(Math.round(p.x), Math.round(p.y), p.size, p.size).fill({ color: p.color, alpha });
+    }
+
+    // Floating labels
     for (let i = this.floatingLabels.length - 1; i >= 0; i--) {
       const lbl = this.floatingLabels[i];
       lbl.life -= dtSeconds;

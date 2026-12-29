@@ -4,6 +4,7 @@ import type { GameRenderer } from '../render/renderer';
 import type { BattleResult, Direction, StageDef } from '../types/game';
 import type { GameEvents } from '../core/eventBus';
 import { CLASS_LABELS, getOperatorDef } from '../data/operators';
+import { getOperatorDataUrl } from '../render/pixelSprites';
 import { SCALE_LABELS } from '../core/scales';
 
 export interface BattleViewCallbacks {
@@ -28,6 +29,7 @@ export class BattleView {
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
   private canvasListeners: Array<{ type: string; fn: EventListener }> = [];
   private toastTimer: number | null = null;
+  private cutinTimer: number | null = null;
   private speed = 1;
 
   // DOM refs
@@ -39,6 +41,8 @@ export class BattleView {
   private scaleEl!: HTMLElement;
   private deckEl!: HTMLElement;
   private hintEl!: HTMLElement;
+  private cutinEl!: HTMLElement;
+  private beatCursorEl!: HTMLElement;
   private inspectorEl!: HTMLElement;
   private modalOverlay!: HTMLElement;
   private modalCard!: HTMLElement;
@@ -100,9 +104,14 @@ export class BattleView {
       </div>
 
       <div class="deploy-hint" id="deploy-hint" style="display:none;"></div>
+      <div class="skill-cutin" id="skill-cutin" style="display:none;"></div>
       <div class="inspector-panel" id="inspector-panel" style="display:none;"></div>
 
       <div class="hud-bottom">
+        <div class="beat-guide-bar" title="光点重合中心线时释放技能可触发 PERFECT +20%！">
+          <div class="beat-guide-center"></div>
+          <div class="beat-guide-cursor" id="beat-cursor"></div>
+        </div>
         <div class="operator-deck" id="operator-deck"></div>
         <div class="sequencer-strip" id="seq-strip">
           ${Array.from({ length: 16 }, (_, i) => `<div class="seq-cell ${i % 4 === 0 ? 'quarter' : ''}" data-step="${i}"></div>`).join('')}
@@ -122,6 +131,8 @@ export class BattleView {
     this.scaleEl = document.getElementById('hud-scale')!;
     this.deckEl = document.getElementById('operator-deck')!;
     this.hintEl = document.getElementById('deploy-hint')!;
+    this.cutinEl = document.getElementById('skill-cutin')!;
+    this.beatCursorEl = document.getElementById('beat-cursor')!;
     this.inspectorEl = document.getElementById('inspector-panel')!;
     this.modalOverlay = document.getElementById('modal-overlay')!;
     this.modalCard = document.getElementById('modal-card')!;
@@ -142,6 +153,15 @@ export class BattleView {
     this.enemiesEl.textContent = this.currentStage.isEndless
       ? `第${this.engine.endlessWave}波 · ${this.engine.kills}杀`
       : `${this.engine.kills}/${this.engine.totalEnemies}`;
+
+    // Smooth beat timing cursor (converges to 50% on every quarter beat!)
+    if (this.beatCursorEl) {
+      const dist = this.engine.clock.getDistanceToBeat(); // 0 at beat, 0.5 mid-beat
+      const spread = dist * 95; // % offset from center
+      this.beatCursorEl.style.left = `${50 - spread}%`;
+      this.beatCursorEl.style.right = `${50 - spread}%`;
+      this.beatCursorEl.classList.toggle('perfect-zone', dist <= 0.22);
+    }
   }
 
   private setHint(msg: string | null, autoHideMs?: number): void {
@@ -160,6 +180,27 @@ export class BattleView {
         }, autoHideMs);
       }
     }
+  }
+
+  private showSkillCutin(opId: string, skillName: string, isPerfect: boolean): void {
+    if (this.cutinTimer) {
+      window.clearTimeout(this.cutinTimer);
+      this.cutinTimer = null;
+    }
+    const def = getOperatorDef(opId);
+    const spriteUrl = getOperatorDataUrl(opId);
+    this.cutinEl.style.display = 'flex';
+    this.cutinEl.className = `skill-cutin ${isPerfect ? 'perfect' : ''}`;
+    this.cutinEl.innerHTML = `
+      ${spriteUrl ? `<img class="pixel-img" src="${spriteUrl}" alt="${def.name}" style="width:36px;height:36px;" />` : ''}
+      <div>
+        <div style="font-size:11px;color:${def.accentColor}">${def.name} · ${isPerfect ? '★ PERFECT ON-BEAT +20%' : 'SKILL ACTIVATED'}</div>
+        <div style="font-size:15px;font-weight:800;color:#fff">${skillName}</div>
+      </div>
+    `;
+    this.cutinTimer = window.setTimeout(() => {
+      this.cutinEl.style.display = 'none';
+    }, 1450);
   }
 
   private renderSequencerPips(): void {
@@ -188,15 +229,21 @@ export class BattleView {
         const canAfford = this.engine.dp >= def.cost && this.engine.operators.length < this.engine.deployLimit;
         const disabled = deployed || cd > 0 || !canAfford;
         const selected = this.renderer.overlay.selectedCardDefId === id;
+        const spriteUrl = getOperatorDataUrl(id);
 
         return `
           <div class="op-card ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}" data-op-id="${id}">
             <div class="op-card-top">
-              <span>${cls.icon} ${cls.name}</span>
+              <span style="color:${cls.color}">${cls.icon}</span>
               <span class="op-cost">${def.cost}</span>
             </div>
-            <div class="op-name">${def.name}</div>
-            <div class="op-meta">${def.placement === 'melee' ? '地面·阻' + def.blockCount : def.placement === 'both' ? '全地形' : '高台·远程'}</div>
+            <div class="op-card-mid">
+              ${spriteUrl ? `<img class="pixel-img op-card-sprite" src="${spriteUrl}" alt="${def.name}" />` : ''}
+              <div>
+                <div class="op-name">${def.name}</div>
+                <div class="op-meta">${def.placement === 'melee' ? '地面·阻' + def.blockCount : def.placement === 'both' ? '全地形' : '高台'}</div>
+              </div>
+            </div>
             <div class="op-bar" style="background:${def.color}"></div>
             ${deployed ? '<div class="op-cd-overlay">已部署</div>' : ''}
             ${!deployed && cd > 0 ? `<div class="op-cd-overlay">冷却 ${Math.ceil(cd)}拍</div>` : ''}
@@ -240,10 +287,17 @@ export class BattleView {
     const refund = Math.ceil(def.cost * 0.5);
     const skillReady = op.sp >= op.maxSp && op.skillActiveRemainingBeats <= 0 && !op.skillQueued;
     const skillOn = op.skillActiveRemainingBeats > 0;
+    const spriteUrl = getOperatorDataUrl(op.defId);
 
     this.inspectorEl.style.display = 'flex';
     this.inspectorEl.innerHTML = `
-      <h3><span>${def.name} ${op.elite > 0 ? '★E1' : ''}</span><span style="font-size:11px;color:#8ba0c6">Lv.${op.level}</span></h3>
+      <div style="display:flex;align-items:center;gap:8px;">
+        ${spriteUrl ? `<img class="pixel-img" src="${spriteUrl}" style="width:32px;height:32px;background:#091022;border-radius:4px;padding:2px;" />` : ''}
+        <div style="flex:1;">
+          <h3 style="margin:0;"><span>${def.name} ${op.elite > 0 ? '★E1' : ''}</span></h3>
+          <div style="font-size:10px;color:#8ba0c6">Lv.${op.level} · ${def.codename}</div>
+        </div>
+      </div>
       <div class="inspector-stats">
         <div>HP: ${Math.ceil(op.hp)}/${op.maxHp}</div>
         <div>ATK: ${op.atk}</div>
@@ -280,17 +334,17 @@ export class BattleView {
       this.engine.toggleOperatorAutoSkill(op.uid);
       this.renderInspector();
     });
-    document.getElementById('btn-step-prev')?.addEventListener('click', () => {
+    document.getElementById('btn-step-prev')!.addEventListener('click', () => {
       this.engine.setOperatorStepOffset(op.uid, op.stepOffset - 1);
       this.renderSequencerPips();
       this.renderInspector();
     });
-    document.getElementById('btn-step-next')?.addEventListener('click', () => {
+    document.getElementById('btn-step-next')!.addEventListener('click', () => {
       this.engine.setOperatorStepOffset(op.uid, op.stepOffset + 1);
       this.renderSequencerPips();
       this.renderInspector();
     });
-    document.getElementById('btn-retreat')?.addEventListener('click', () => {
+    document.getElementById('btn-retreat')!.addEventListener('click', () => {
       this.engine.retreatOperator(op.uid);
       this.renderer.overlay.inspectedOperatorUid = null;
       this.inspectorEl.style.display = 'none';
@@ -385,6 +439,7 @@ export class BattleView {
         this.setHint(null);
         if (deployed) {
           this.audio.playDeploy();
+          this.renderer.spawnParticles(pd.col + 0.5, pd.row + 0.5, getOperatorDef(pd.defId).color, 10, 44, 30);
           this.renderSequencerPips();
         }
         this.renderDeck();
@@ -427,6 +482,7 @@ export class BattleView {
         this.setHint(null);
         if (deployed) {
           this.audio.playDeploy();
+          this.renderer.spawnParticles(pd.col + 0.5, pd.row + 0.5, getOperatorDef(pd.defId).color, 10, 44, 30);
           this.renderSequencerPips();
         }
         this.renderDeck();
@@ -475,7 +531,7 @@ export class BattleView {
       );
     });
 
-    on('operator:skillTriggered', ({ operator, isPerfect }) => {
+    on('operator:skillTriggered', ({ operator, skillName, isPerfect }) => {
       const def = getOperatorDef(operator.defId);
       this.audio.playSkillFill(
         def.soundProfile,
@@ -484,10 +540,24 @@ export class BattleView {
         this.engine.clock.currentBar,
         isPerfect,
       );
+      this.renderer.spawnParticles(
+        operator.col + 0.5,
+        operator.row + 0.5,
+        isPerfect ? '#3ee8ff' : '#fbbf24',
+        isPerfect ? 18 : 10,
+        62,
+        20,
+      );
+      this.showSkillCutin(operator.defId, skillName, isPerfect);
     });
 
-    on('battle:bossPhase2', ({ announcement, newScale }) => {
+    on('enemy:died', ({ enemy }) => {
+      this.renderer.spawnParticles(enemy.x, enemy.y, '#f43f5e', 10, 56, 80);
+    });
+
+    on('battle:bossPhase2', ({ enemy, announcement, newScale }) => {
       this.audio.playBossPhase2(this.engine.rootNote, newScale);
+      this.renderer.spawnParticles(enemy.x, enemy.y, '#fbbf24', 24, 84, 30);
       this.setHint(announcement, 4500);
     });
 
@@ -497,6 +567,7 @@ export class BattleView {
 
     on('operator:retreated', () => this.audio.playRetreat());
     on('operator:died', ({ operator }) => {
+      this.renderer.spawnParticles(operator.col + 0.5, operator.row + 0.5, '#ef4444', 12, 50, 75);
       if (this.renderer.overlay.inspectedOperatorUid === operator.uid) {
         this.renderer.overlay.inspectedOperatorUid = null;
         this.inspectorEl.style.display = 'none';
@@ -580,6 +651,10 @@ export class BattleView {
     if (this.toastTimer) {
       window.clearTimeout(this.toastTimer);
       this.toastTimer = null;
+    }
+    if (this.cutinTimer) {
+      window.clearTimeout(this.cutinTimer);
+      this.cutinTimer = null;
     }
     for (const u of this.unsubs) u();
     this.unsubs = [];

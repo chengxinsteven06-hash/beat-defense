@@ -6,6 +6,9 @@ import { GameRenderer } from './render/renderer';
 import { BattleView } from './ui/battleView';
 import { HubView } from './ui/hubView';
 import { STAGES, getStageById } from './data/maps';
+import { getOperatorDef } from './data/operators';
+import { evaluateAchievements } from './data/achievements';
+import { getScaleNote } from './core/scales';
 import type { StageDef } from './types/game';
 
 async function bootstrap(): Promise<void> {
@@ -19,29 +22,44 @@ async function bootstrap(): Promise<void> {
   const renderer = new GameRenderer();
   await renderer.init(canvasContainer);
 
-  audio.setMuted(save.data.settings.muted);
-  audio.setVolumes(
-    save.data.settings.masterVolume,
-    save.data.settings.sfxVolume,
-    save.data.settings.backingVolume,
-  );
-  renderer.showDamageNumbers = save.data.settings.showDamageNumbers;
-  renderer.enableScreenShake = save.data.settings.screenShake;
+  const applySettings = () => {
+    const s = save.data.settings;
+    audio.setMuted(s.muted);
+    audio.setVolumes(s.masterVolume, s.sfxVolume, s.backingVolume);
+    renderer.showDamageNumbers = s.showDamageNumbers;
+    renderer.enableScreenShake = s.screenShake;
+  };
+  applySettings();
 
   engine.bus.on('enemy:spawned', ({ enemy }) => {
     save.recordEnemyDiscovered(enemy.defId);
   });
 
+  const runAchievementCheck = (): string[] => {
+    const unlocked = evaluateAchievements(save.data);
+    if (unlocked.length > 0) {
+      save.save();
+    }
+    return unlocked.map((a) => `${a.icon}${a.name}(+◈${a.reward})`);
+  };
+
   let mode: 'hub' | 'battle' = 'hub';
   let activeBattleView: BattleView | null = null;
   let lastModifiers: BattleModifiers = {};
+  let pendingHubToast: string | null = null;
 
   const showHub = () => {
     mode = 'hub';
     activeBattleView?.unmount();
     activeBattleView = null;
     engine.setPaused(true);
-    hubView.render();
+    if (pendingHubToast) {
+      const msg = pendingHubToast;
+      pendingHubToast = null;
+      hubView.showToast(msg);
+    } else {
+      hubView.render();
+    }
   };
 
   const launchBattle = (stage: StageDef, squadIds: string[], modifiers: BattleModifiers) => {
@@ -74,12 +92,21 @@ async function bootstrap(): Promise<void> {
           save.save();
         } else if (stage.isDaily && result.victory) {
           const dateKey = stage.id.replace('daily_', '');
-          const score = result.kills * 25 + result.stars * 400 + result.perfectSkills * 120 + result.riskLevel * 150;
+          const score =
+            result.kills * 25 +
+            result.stars * 400 +
+            result.perfectSkills * 120 +
+            result.riskLevel * 150;
           const prev = save.data.dailyRecords[dateKey];
           if (!prev || score > prev.score) {
             save.data.dailyRecords[dateKey] = { score, stars: result.stars };
             save.save();
           }
+        }
+
+        const unlocked = runAchievementCheck();
+        if (unlocked.length > 0) {
+          pendingHubToast = `🏆 达成成就：${unlocked.join(' · ')}`;
         }
       },
       onNextStage: (nextId) => {
@@ -96,6 +123,18 @@ async function bootstrap(): Promise<void> {
   const hubView = new HubView(uiRoot, save, rogue, {
     onUnlockAudio: () => audio.init(),
     onLaunchBattle: (stage, squad, modifiers) => launchBattle(stage, squad, modifiers),
+    onSettingsChanged: () => applySettings(),
+    onCheckAchievements: () => runAchievementCheck(),
+    onPreviewOperatorSound: async (opId) => {
+      await audio.init();
+      const def = getOperatorDef(opId);
+      const elite = save.data.operators[opId]?.elite ?? 0;
+      const note = getScaleNote('C', 'major', def.noteDegree, def.octave, 0);
+      audio.playOperatorSound(def.soundProfile, note, false, 'C', 'major', 0, elite);
+      window.setTimeout(() => {
+        audio.playSkillFill(def.soundProfile, 'C', 'major', 0, true);
+      }, 220);
+    },
   });
 
   showHub();

@@ -1,8 +1,8 @@
 import { AudioEngine } from './audio/audioEngine';
 import { GameEngine } from './game/engine';
 import { GameRenderer } from './render/renderer';
-import { getStageById } from './data/maps';
-import { CLASS_LABELS, getOperatorDef } from './data/operators';
+import { STAGES, getStageById } from './data/maps';
+import { CLASS_LABELS, getOperatorDef, OPERATOR_LIST } from './data/operators';
 import { SCALE_LABELS } from './core/scales';
 import type { Direction } from './types/game';
 
@@ -15,23 +15,27 @@ async function bootstrap(): Promise<void> {
   const renderer = new GameRenderer();
   await renderer.init(canvasContainer);
 
-  const stage = getStageById('1-1');
-  engine.loadStage(stage);
+  let currentStage = getStageById('1-1');
+  const defaultSquad = OPERATOR_LIST.slice(0, 8).map((o) => o.id);
+  engine.loadStage(currentStage, defaultSquad);
   engine.setPaused(true);
 
   uiRoot.innerHTML = `
     <div class="hud-top">
       <div class="hud-group">
-        <div class="hud-pill" id="hud-stage">${stage.name}</div>
+        <div class="hud-pill" id="hud-stage">${currentStage.name}</div>
         <div class="hud-pill dp">DP <span id="hud-dp">${engine.dp}</span></div>
         <div class="hud-pill">部署 <span id="hud-deploy">0/${engine.deployLimit}</span></div>
         <div class="hud-pill lives">♥ <span id="hud-lives">${engine.lives}</span></div>
       </div>
       <div class="hud-group">
-        <div class="hud-pill bpm">♪ <span id="hud-bpm">${stage.bpm}</span> BPM · <span id="hud-scale">${SCALE_LABELS[stage.scale].name}</span></div>
+        <div class="hud-pill bpm">♪ <span id="hud-bpm">${currentStage.bpm}</span> BPM · <span id="hud-scale">${SCALE_LABELS[currentStage.scale].name}</span></div>
         <div class="hud-pill">击杀 <span id="hud-enemies">0/${engine.totalEnemies}</span></div>
       </div>
       <div class="hud-group">
+        <select class="btn" id="stage-select">
+          ${STAGES.map((s) => `<option value="${s.id}">${s.name}</option>`).join('')}
+        </select>
         <button class="btn" id="btn-speed">1x</button>
         <button class="btn" id="btn-pause">暂停</button>
         <button class="btn" id="btn-mute">🔊 声音</button>
@@ -53,16 +57,18 @@ async function bootstrap(): Promise<void> {
       <div class="overlay-card" id="modal-card">
         <h2>🎵 节拍防线 · Beat Defense</h2>
         <p>
-          参考《明日方舟》战术 × 实时音乐编曲：<br/>
-          • 每拍自动回复 1 DP，近战放地面阻挡、远程放高台输出<br/>
-          • 点选干员 → 点击高亮地块 → 拖动/点击确定朝向<br/>
-          • 点击已部署干员可调整<b>发声拍点</b>或<b>撤退返费</b>
+          P2 完整战斗系统：12 干员 · SP 卡拍技能 · 12 敌种 · Boss 二阶段变速变调<br/>
+          • 点击干员 → 选地块 → 选朝向部署<br/>
+          • 技能充能满后点击干员施放，<b>踩准拍点触发 PERFECT +20%</b>！
         </p>
-        <button class="btn primary" id="btn-start">开始演习 (1-1)</button>
+        <button class="btn primary" id="btn-start">开始演习</button>
       </div>
     </div>
   `;
 
+  const stageEl = document.getElementById('hud-stage')!;
+  const bpmEl = document.getElementById('hud-bpm')!;
+  const scaleEl = document.getElementById('hud-scale')!;
   const dpEl = document.getElementById('hud-dp')!;
   const deployEl = document.getElementById('hud-deploy')!;
   const livesEl = document.getElementById('hud-lives')!;
@@ -74,12 +80,22 @@ async function bootstrap(): Promise<void> {
   const modalCard = document.getElementById('modal-card')!;
   const seqCells = Array.from(document.querySelectorAll<HTMLElement>('.seq-cell'));
 
-  const setHint = (msg: string | null) => {
+  let toastTimer: number | null = null;
+  const setHint = (msg: string | null, autoHideMs?: number) => {
+    if (toastTimer) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
     if (!msg) {
       hintEl.style.display = 'none';
     } else {
       hintEl.style.display = 'block';
       hintEl.textContent = msg;
+      if (autoHideMs) {
+        toastTimer = window.setTimeout(() => {
+          hintEl.style.display = 'none';
+        }, autoHideMs);
+      }
     }
   };
 
@@ -116,7 +132,7 @@ async function bootstrap(): Promise<void> {
               <span class="op-cost">${def.cost}</span>
             </div>
             <div class="op-name">${def.name}</div>
-            <div class="op-meta">${def.placement === 'melee' ? '地面·阻' + def.blockCount : '高台·远程'}</div>
+            <div class="op-meta">${def.placement === 'melee' ? '地面·阻' + def.blockCount : def.placement === 'both' ? '全地形' : '高台·远程'}</div>
             <div class="op-bar" style="background:${def.color}"></div>
             ${deployed ? '<div class="op-cd-overlay">已部署</div>' : ''}
             ${!deployed && cd > 0 ? `<div class="op-cd-overlay">冷却 ${Math.ceil(cd)}拍</div>` : ''}
@@ -141,7 +157,7 @@ async function bootstrap(): Promise<void> {
           renderer.overlay.pendingDeploy = null;
           renderer.overlay.inspectedOperatorUid = null;
           inspectorEl.style.display = 'none';
-          setHint(`已选中【${def.name}】— 请点击高亮${def.placement === 'melee' ? '地面' : '高台'}地块部署（右键取消）`);
+          setHint(`已选中【${def.name}】— 点击高亮地块部署（右键取消）`);
         }
         renderDeck();
       });
@@ -156,15 +172,29 @@ async function bootstrap(): Promise<void> {
       return;
     }
     const def = getOperatorDef(op.defId);
+    const skill = engine.getActiveSkill(op);
     const refund = Math.ceil(def.cost * 0.5);
+    const skillReady = op.sp >= op.maxSp && op.skillActiveRemainingBeats <= 0 && !op.skillQueued;
+    const skillOn = op.skillActiveRemainingBeats > 0;
+
     inspectorEl.style.display = 'flex';
     inspectorEl.innerHTML = `
       <h3><span>${def.name}</span><span style="font-size:11px;color:#8ba0c6">${def.codename}</span></h3>
       <div class="inspector-stats">
         <div>HP: ${Math.ceil(op.hp)}/${op.maxHp}</div>
         <div>ATK: ${op.atk}</div>
-        <div>DEF: ${op.def}</div>
+        <div>SP: ${Math.floor(op.sp)}/${op.maxSp}</div>
         <div>阻挡: ${op.blockedEnemyIds.length}/${op.blockCount}</div>
+      </div>
+      <div style="font-size:11px;color:#93c5fd;background:#0a1326;padding:6px;border-radius:4px;">
+        <b>✦ ${skill.name}</b><br/>${skill.description}
+      </div>
+      <button class="btn ${skillReady ? 'primary' : ''}" id="btn-skill" ${!skillReady ? 'disabled' : ''}>
+        ${skillOn ? `技能激活中 (${op.skillActiveRemainingBeats}拍)` : skillReady ? '⚡ 卡拍释放技能 (Space)' : `SP 充能中 ${Math.floor(op.sp)}/${op.maxSp}`}
+      </button>
+      <div class="inspector-row">
+        <span>自动释放技能</span>
+        <button class="btn" id="btn-auto-skill">${op.autoSkill ? '开启' : '关闭'}</button>
       </div>
       <div class="inspector-row">
         <span>编曲拍点偏移: <b>#${op.stepOffset + 1}</b></span>
@@ -178,6 +208,14 @@ async function bootstrap(): Promise<void> {
       </div>
     `;
 
+    document.getElementById('btn-skill')?.addEventListener('click', () => {
+      engine.triggerOperatorSkill(op.uid);
+      renderInspector();
+    });
+    document.getElementById('btn-auto-skill')?.addEventListener('click', () => {
+      engine.toggleOperatorAutoSkill(op.uid);
+      renderInspector();
+    });
     document.getElementById('btn-step-prev')!.addEventListener('click', () => {
       engine.setOperatorStepOffset(op.uid, op.stepOffset - 1);
       renderSequencerPips();
@@ -197,7 +235,7 @@ async function bootstrap(): Promise<void> {
     });
   };
 
-  // Pointer interactions on PixiJS canvas
+  // Pointer interactions
   const canvas = renderer.app.canvas;
   let pointerDownOnPending = false;
 
@@ -222,7 +260,6 @@ async function bootstrap(): Promise<void> {
     const grid = renderer.clientToGrid(e.clientX, e.clientY);
     if (!grid) return;
 
-    // Step 2: Confirm pending deployment direction on click
     if (renderer.overlay.pendingDeploy) {
       const pd = renderer.overlay.pendingDeploy;
       const dir = renderer.getDirectionFromTileToClient(pd.col, pd.row, e.clientX, e.clientY);
@@ -239,21 +276,19 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    // Step 1: Select deploy tile when card is active
     if (renderer.overlay.selectedCardDefId) {
       const defId = renderer.overlay.selectedCardDefId;
       const check = engine.canDeploy(defId, grid.col, grid.row);
       if (check.ok) {
         renderer.overlay.pendingDeploy = { defId, col: grid.col, row: grid.row, facing: 'right' };
         pointerDownOnPending = true;
-        setHint('移动鼠标选择朝向，松开或再次点击确认部署（右键取消）');
+        setHint('拖动选择朝向并松开（或点击确定）');
       } else if (check.reason) {
-        setHint(`无法部署：${check.reason}`);
+        setHint(`无法部署：${check.reason}`, 1800);
       }
       return;
     }
 
-    // Otherwise inspect deployed operator on clicked tile
     const existing = engine.getOperatorAt(grid.col, grid.row);
     if (existing) {
       renderer.overlay.inspectedOperatorUid = existing.uid;
@@ -268,7 +303,6 @@ async function bootstrap(): Promise<void> {
     if (!pointerDownOnPending || !renderer.overlay.pendingDeploy) return;
     pointerDownOnPending = false;
     const pd = renderer.overlay.pendingDeploy;
-    // If user dragged away from center to pick facing, deploy immediately on release!
     const dir = renderer.getDirectionFromTileToClient(pd.col, pd.row, e.clientX, e.clientY);
     if (dir) {
       const deployed = engine.deployOperator(pd.defId, pd.col, pd.row, dir);
@@ -292,11 +326,16 @@ async function bootstrap(): Promise<void> {
       inspectorEl.style.display = 'none';
       setHint(null);
       renderDeck();
+    } else if (e.code === 'Space' && renderer.overlay.inspectedOperatorUid) {
+      e.preventDefault();
+      engine.triggerOperatorSkill(renderer.overlay.inspectedOperatorUid);
+      renderInspector();
     }
   });
 
-  // Wire engine events to audio & renderer
+  // Engine event listeners
   engine.bus.on('beat:step', (tick) => {
+    audio.setIntensity(Math.min(1, engine.enemies.length / 8));
     audio.onBeatStep(tick.step, tick.bar, engine.rootNote, engine.currentScale);
     renderer.triggerBeatPulse(tick.isDownbeat);
     seqCells.forEach((cell, idx) => {
@@ -308,6 +347,11 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  engine.bus.on('beat:bpmChanged', ({ bpm, scale }) => {
+    bpmEl.textContent = String(bpm);
+    scaleEl.textContent = SCALE_LABELS[scale].name;
+  });
+
   engine.bus.on('operator:fired', ({ operator, note, isSkill }) => {
     const def = getOperatorDef(operator.defId);
     audio.playOperatorSound(
@@ -317,13 +361,21 @@ async function bootstrap(): Promise<void> {
       engine.rootNote,
       engine.currentScale,
       engine.clock.currentBar,
+      operator.elite,
     );
   });
 
-  engine.bus.on('operator:retreated', () => {
-    audio.playRetreat();
+  engine.bus.on('operator:skillTriggered', ({ operator, isPerfect }) => {
+    const def = getOperatorDef(operator.defId);
+    audio.playSkillFill(def.soundProfile, engine.rootNote, engine.currentScale, engine.clock.currentBar, isPerfect);
   });
 
+  engine.bus.on('battle:bossPhase2', ({ announcement, newScale }) => {
+    audio.playBossPhase2(engine.rootNote, newScale);
+    setHint(announcement, 4500);
+  });
+
+  engine.bus.on('operator:retreated', () => audio.playRetreat());
   engine.bus.on('operator:died', ({ operator }) => {
     if (renderer.overlay.inspectedOperatorUid === operator.uid) {
       renderer.overlay.inspectedOperatorUid = null;
@@ -333,37 +385,50 @@ async function bootstrap(): Promise<void> {
     renderDeck();
   });
 
-  engine.bus.on('vfx:projectile', (payload) => {
-    renderer.spawnProjectileVfx(payload);
-  });
-
-  engine.bus.on('vfx:floatingText', ({ x, y, text, color, scale }) => {
-    renderer.spawnFloatingText(x, y, text, color, scale);
-  });
-
+  engine.bus.on('vfx:projectile', (payload) => renderer.spawnProjectileVfx(payload));
+  engine.bus.on('vfx:floatingText', ({ x, y, text, color, scale }) => renderer.spawnFloatingText(x, y, text, color, scale));
+  engine.bus.on('vfx:shake', ({ intensity, durationMs }) => renderer.triggerShake(intensity, durationMs));
   engine.bus.on('enemy:leaked', () => {
     audio.playLeak();
     renderer.triggerShake(4, 220);
   });
 
-  engine.bus.on('battle:stateChanged', ({ state }) => {
-    if (state === 'victory' || state === 'defeat') {
-      const stars = state === 'victory' ? (engine.leaks === 0 ? 3 : engine.leaks <= 2 ? 2 : 1) : 0;
-      if (state === 'victory') audio.playVictory(engine.rootNote, engine.currentScale);
-      modalOverlay.style.display = 'flex';
-      modalCard.innerHTML = `
-        <h2>${state === 'victory' ? `★ 作战胜利 ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}` : '✖ 防线失守'}</h2>
-        <p>击杀 ${engine.kills}/${engine.totalEnemies} · 漏怪 ${engine.leaks} · 记录音符 ${engine.recordedPattern.length} 拍</p>
-        <button class="btn primary" id="btn-replay">再来一局</button>
-      `;
-      document.getElementById('btn-replay')!.addEventListener('click', () => {
-        modalOverlay.style.display = 'none';
-        renderer.clearVfx();
-        engine.loadStage(stage);
-        renderSequencerPips();
-        renderDeck();
-      });
-    }
+  engine.bus.on('battle:ended', ({ result }) => {
+    if (result.victory) audio.playVictory(engine.rootNote, engine.currentScale);
+    modalOverlay.style.display = 'flex';
+    modalCard.innerHTML = `
+      <h2>${result.victory ? `★ 作战胜利 ${'★'.repeat(result.stars)}${'☆'.repeat(3 - result.stars)}` : '✖ 防线失守'}</h2>
+      <p>
+        节奏评分：<b>${result.rhythmGrade}</b> · PERFECT 技能 ${result.perfectSkills}/${result.totalSkills}<br/>
+        击杀 ${result.kills}/${result.totalEnemies} · 漏怪 ${result.leaks} · 记录音符 ${result.recordedPattern.length} 拍
+      </p>
+      <button class="btn primary" id="btn-replay">再来一局</button>
+    `;
+    document.getElementById('btn-replay')!.addEventListener('click', () => {
+      modalOverlay.style.display = 'none';
+      renderer.clearVfx();
+      engine.loadStage(currentStage, defaultSquad);
+      renderSequencerPips();
+      renderDeck();
+    });
+  });
+
+  const reloadStage = (stageId: string) => {
+    currentStage = getStageById(stageId);
+    stageEl.textContent = currentStage.name;
+    modalOverlay.style.display = 'none';
+    renderer.clearVfx();
+    renderer.overlay.selectedCardDefId = null;
+    renderer.overlay.pendingDeploy = null;
+    renderer.overlay.inspectedOperatorUid = null;
+    inspectorEl.style.display = 'none';
+    engine.loadStage(currentStage, defaultSquad);
+    renderSequencerPips();
+    renderDeck();
+  };
+
+  document.getElementById('stage-select')!.addEventListener('change', (e) => {
+    reloadStage((e.currentTarget as HTMLSelectElement).value);
   });
 
   document.getElementById('btn-start')!.addEventListener('click', async () => {
@@ -391,17 +456,7 @@ async function bootstrap(): Promise<void> {
     (e.currentTarget as HTMLButtonElement).textContent = audio.isMuted ? '🔇 静音' : '🔊 声音';
   });
 
-  document.getElementById('btn-restart')!.addEventListener('click', () => {
-    modalOverlay.style.display = 'none';
-    renderer.clearVfx();
-    renderer.overlay.selectedCardDefId = null;
-    renderer.overlay.pendingDeploy = null;
-    renderer.overlay.inspectedOperatorUid = null;
-    inspectorEl.style.display = 'none';
-    engine.loadStage(stage);
-    renderSequencerPips();
-    renderDeck();
-  });
+  document.getElementById('btn-restart')!.addEventListener('click', () => reloadStage(currentStage.id));
 
   renderDeck();
   renderSequencerPips();

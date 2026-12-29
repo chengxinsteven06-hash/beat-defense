@@ -118,6 +118,8 @@ export class GameRenderer {
   private shakeTime = 0;
   private shakeIntensity = 0;
   private initialized = false;
+  showDamageNumbers = true;
+  enableScreenShake = true;
 
   overlay: RenderOverlayState = {
     selectedCardDefId: null,
@@ -166,6 +168,7 @@ export class GameRenderer {
   }
 
   triggerShake(intensity: number, durationMs: number): void {
+    if (!this.enableScreenShake) return;
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
     this.shakeTime = Math.max(this.shakeTime, durationMs / 1000);
   }
@@ -180,7 +183,12 @@ export class GameRenderer {
     extraPoints?: Array<{ x: number; y: number }>;
     radius?: number;
   }): void {
-    const maxLife = payload.kind === 'lightning' ? 0.24 : payload.kind === 'slam' ? 0.28 : 0.2;
+    const maxLife =
+      payload.kind === 'mortar' || payload.kind === 'gravity' || payload.kind === 'poison'
+        ? 0.36
+        : payload.kind === 'lightning' || payload.kind === 'laser'
+          ? 0.24
+          : 0.22;
     this.activeVfx.push({
       fromX: payload.fromX,
       fromY: payload.fromY,
@@ -197,6 +205,14 @@ export class GameRenderer {
 
   spawnFloatingText(gridX: number, gridY: number, text: string, color: string, scale = 1): void {
     if (!this.initialized) return;
+    if (!this.showDamageNumbers && text.startsWith('-')) return;
+    if (this.floatingLabels.length > 42) {
+      const oldest = this.floatingLabels.shift();
+      if (oldest) {
+        this.textLayer.removeChild(oldest.textObj);
+        oldest.textObj.destroy();
+      }
+    }
     const style = new TextStyle({
       fontFamily: '"JetBrains Mono", Consolas, monospace',
       fontSize: Math.round(9 * scale),
@@ -232,14 +248,14 @@ export class GameRenderer {
   computeLayout(engine: GameEngine): void {
     if (!engine.map) return;
     const availW = VIRTUAL_WIDTH - 24;
-    const availH = VIRTUAL_HEIGHT - 118; // Reserve top HUD + bottom deck & sequencer
+    const availH = VIRTUAL_HEIGHT - 122;
     this.tileSize = Math.floor(
-      Math.min(availW / engine.map.cols, availH / engine.map.rows, 38),
+      Math.min(availW / engine.map.cols, availH / engine.map.rows, 36),
     );
     const mapW = this.tileSize * engine.map.cols;
     const mapH = this.tileSize * engine.map.rows;
     this.offsetX = Math.floor((VIRTUAL_WIDTH - mapW) / 2);
-    this.offsetY = Math.floor((VIRTUAL_HEIGHT - 96 - mapH) / 2) + 28;
+    this.offsetY = Math.floor((VIRTUAL_HEIGHT - 100 - mapH) / 2) + 28;
   }
 
   clientToVirtual(clientX: number, clientY: number): { vx: number; vy: number } | null {
@@ -350,7 +366,6 @@ export class GameRenderer {
       }
     }
 
-    // Beat-synced path line
     for (let i = 0; i < engine.map.spawns.length; i++) {
       const path = engine.map.getPath(i, 0, false);
       if (path.length >= 2) {
@@ -378,7 +393,6 @@ export class GameRenderer {
     g.clear();
     const ts = this.tileSize;
 
-    // 1. Highlight deployable tiles when an operator card is selected
     if (this.overlay.selectedCardDefId && !this.overlay.pendingDeploy) {
       const def = getOperatorDef(this.overlay.selectedCardDefId);
       for (let r = 0; r < engine.map.rows; r++) {
@@ -395,7 +409,6 @@ export class GameRenderer {
         }
       }
 
-      // Hover tile preview
       const h = this.overlay.hoverGrid;
       if (h && engine.map.isInBounds(h.col, h.row)) {
         const ok = engine.canDeploy(def.id, h.col, h.row).ok;
@@ -408,7 +421,6 @@ export class GameRenderer {
       }
     }
 
-    // 2. Pending deployment facing & attack range preview
     if (this.overlay.pendingDeploy) {
       const pd = this.overlay.pendingDeploy;
       const def = getOperatorDef(pd.defId);
@@ -421,11 +433,10 @@ export class GameRenderer {
         g.rect(x + 1, y + 1, ts - 2, ts - 2).stroke({ width: 1, color: 0x3ee8ff, alpha: 0.85 });
       }
 
-      // Draw facing selector cross around pending tile
       const cx = this.offsetX + (pd.col + 0.5) * ts;
       const cy = this.offsetY + (pd.row + 0.5) * ts;
       const opColor = parseInt(def.color.replace('#', ''), 16);
-      g.circle(cx, cy, ts * 0.42).fill({ color: opColor, alpha: 0.8 });
+      g.circle(cx, cy, ts * 0.42).fill({ color: opColor, alpha: 0.82 });
       g.circle(cx, cy, ts * 0.42).stroke({ width: 2, color: 0xffffff });
 
       const dirVecs: Record<Direction, { dx: number; dy: number }> = {
@@ -450,7 +461,6 @@ export class GameRenderer {
       }
     }
 
-    // 3. Inspected operator attack range
     if (this.overlay.inspectedOperatorUid) {
       const op = engine.operators.find((o) => o.uid === this.overlay.inspectedOperatorUid);
       if (op) {
@@ -473,31 +483,76 @@ export class GameRenderer {
     const ts = this.tileSize;
     const bounce = Math.round(this.beatPulse * 2);
 
-    // Draw deployed operators
     for (const op of engine.operators) {
       this.drawOperator(g, op, engine, ts, bounce);
     }
 
-    // Draw enemies
     for (const enemy of engine.enemies) {
       const def = getEnemyDef(enemy.defId);
+      const isFlying = def.traits.includes('flying');
+      const isStealth = def.traits.includes('stealth') && !enemy.blockedByOperatorUid && enemy.revealedBeats <= 0;
+      const isBoss = def.traits.includes('boss');
+
       const px = Math.round(this.offsetX + enemy.x * ts);
-      const py = Math.round(this.offsetY + enemy.y * ts);
+      const py = Math.round(this.offsetY + enemy.y * ts) - (isFlying ? 7 : 0);
       const r = Math.max(5, Math.round(def.radius * ts));
 
-      g.ellipse(px, py + r - 1, r * 0.85, Math.max(2, r * 0.35)).fill({ color: 0x000000, alpha: 0.45 });
+      // Shadow
+      g.ellipse(px, py + r + (isFlying ? 7 : -1), r * 0.85, Math.max(2, r * 0.35)).fill({
+        color: 0x000000,
+        alpha: isFlying ? 0.3 : 0.48,
+      });
 
-      const color = enemy.hitFlash > 0.1 ? 0xffffff : parseInt(def.color.replace('#', ''), 16);
+      // Haste aura ring
+      if (def.traits.includes('aura_haste')) {
+        g.circle(px, py, ts * 1.1).stroke({ width: 1, color: 0xfacc15, alpha: 0.25 + this.beatPulse * 0.2 });
+      }
+
+      const alpha = isStealth ? 0.35 : 1;
+      const color =
+        enemy.hitFlash > 0.1
+          ? 0xffffff
+          : enemy.freezeBeats > 0
+            ? 0x67e8f9
+            : parseInt(def.color.replace('#', ''), 16);
       const accent = parseInt(def.accentColor.replace('#', ''), 16);
-      g.rect(px - r, py - r - bounce, r * 2, r * 2).fill(color);
-      g.rect(px - r + 2, py - r + 2 - bounce, r * 2 - 4, 3).fill(accent);
-      g.rect(px - 3, py - 2 - bounce, 2, 2).fill(0x0b0d14);
-      g.rect(px + 2, py - 2 - bounce, 2, 2).fill(0x0b0d14);
 
-      const barW = Math.max(16, r * 2 + 4);
+      // Boss outer aura
+      if (isBoss) {
+        g.circle(px, py - bounce, r + 4).stroke({
+          width: 2,
+          color: enemy.phase === 2 ? 0xf43f5e : 0xfbbf24,
+          alpha: 0.65 + this.beatPulse * 0.35,
+        });
+      }
+
+      g.rect(px - r, py - r - bounce, r * 2, r * 2).fill({ color, alpha });
+      g.rect(px - r + 2, py - r + 2 - bounce, r * 2 - 4, Math.max(3, Math.floor(r * 0.45))).fill({
+        color: accent,
+        alpha,
+      });
+      g.rect(px - 3, py - 2 - bounce, 2, 2).fill({ color: 0x0b0d14, alpha });
+      g.rect(px + 2, py - 2 - bounce, 2, 2).fill({ color: 0x0b0d14, alpha });
+
+      // Status indicators (poison / slow)
+      if (enemy.poisonBeats > 0) {
+        g.circle(px + r - 2, py - r + 2 - bounce, 2.5).fill(0x84cc16);
+      }
+      if (enemy.slowBeats > 0) {
+        g.circle(px - r + 2, py - r + 2 - bounce, 2.5).fill(0x38bdf8);
+      }
+
+      // HP + Shield bar
+      const barW = Math.max(isBoss ? 34 : 18, r * 2 + 4);
       const hpRatio = Math.max(0, enemy.hp / enemy.maxHp);
-      g.rect(px - Math.floor(barW / 2), py - r - 6 - bounce, barW, 3).fill(0x111827);
-      g.rect(px - Math.floor(barW / 2), py - r - 6 - bounce, Math.round(barW * hpRatio), 3).fill(0xef4444);
+      const bx = px - Math.floor(barW / 2);
+      const by = py - r - 6 - bounce;
+      g.rect(bx, by, barW, isBoss ? 4 : 3).fill(0x111827);
+      g.rect(bx, by, Math.round(barW * hpRatio), isBoss ? 4 : 3).fill(isBoss ? 0xf43f5e : 0xef4444);
+      if (enemy.shield > 0) {
+        const shRatio = Math.min(1, enemy.shield / enemy.maxHp);
+        g.rect(bx, by - 2, Math.round(barW * shRatio), 2).fill(0x60a5fa);
+      }
     }
   }
 
@@ -512,19 +567,31 @@ export class GameRenderer {
     const cx = Math.round(this.offsetX + (op.col + 0.5) * ts);
     const cy = Math.round(this.offsetY + (op.row + 0.5) * ts);
     const firedRecently = engine.clock.elapsedSeconds - op.lastFiredTime < 0.14;
+    const skillOn = op.skillActiveRemainingBeats > 0;
+    const skillReady = op.sp >= op.maxSp && !skillOn;
     const opBounce = firedRecently ? 3 : Math.round(bounce * 0.5);
     const size = Math.round(ts * 0.34);
 
     const color = parseInt(def.color.replace('#', ''), 16);
     const accent = parseInt(def.accentColor.replace('#', ''), 16);
 
-    // Pedestal shadow + fire glow ring
-    if (firedRecently) {
-      g.circle(cx, cy, size + 5).fill({ color, alpha: 0.28 });
+    // Skill-ready pulsing gold halo / Active skill cyan-gold aura
+    if (skillOn) {
+      g.circle(cx, cy, size + 6).fill({ color: 0x3ee8ff, alpha: 0.25 + this.beatPulse * 0.2 });
+      g.circle(cx, cy, size + 6).stroke({ width: 1.5, color: 0xfbbf24, alpha: 0.9 });
+    } else if (skillReady) {
+      g.circle(cx, cy, size + 4 + Math.round(this.beatPulse * 2)).stroke({
+        width: 1.5,
+        color: 0xfbbf24,
+        alpha: 0.75 + this.beatPulse * 0.25,
+      });
+    } else if (firedRecently) {
+      g.circle(cx, cy, size + 4).fill({ color, alpha: 0.28 });
     }
+
     g.ellipse(cx, cy + size - 1, size * 0.9, 3).fill({ color: 0x000000, alpha: 0.5 });
 
-    // Pixel character body
+    // Body
     g.rect(cx - size, cy - size - opBounce, size * 2, size * 2).fill(color);
     g.rect(cx - size + 2, cy - size + 2 - opBounce, size * 2 - 4, size - 2).fill(accent);
     g.rect(cx - size, cy - size - opBounce, size * 2, size * 2).stroke({
@@ -532,7 +599,12 @@ export class GameRenderer {
       color: this.overlay.inspectedOperatorUid === op.uid ? 0xfbbf24 : 0x090d16,
     });
 
-    // Facing chevron
+    // Shield ring
+    if (op.shield > 0) {
+      g.circle(cx, cy - opBounce, size + 2).stroke({ width: 1.5, color: 0x60a5fa, alpha: 0.85 });
+    }
+
+    // Facing pip
     const dirOffsets: Record<Direction, { dx: number; dy: number }> = {
       up: { dx: 0, dy: -size - 3 },
       right: { dx: size + 3, dy: 0 },
@@ -542,12 +614,19 @@ export class GameRenderer {
     const d = dirOffsets[op.facing];
     g.rect(cx + d.dx - 2, cy + d.dy - 2 - opBounce, 4, 4).fill(0x3ee8ff);
 
-    // HP bar
+    // HP bar + SP bar
     const barW = ts - 6;
     const bx = cx - Math.floor(barW / 2);
     const by = cy + size + 2;
     g.rect(bx, by, barW, 3).fill(0x0b101d);
     g.rect(bx, by, Math.round(barW * Math.max(0, op.hp / op.maxHp)), 3).fill(0x34d399);
+
+    // SP bar right below HP
+    const spRatio = skillOn ? 1 : Math.min(1, op.sp / Math.max(1, op.maxSp));
+    g.rect(bx, by + 3, barW, 2).fill(0x0b101d);
+    g.rect(bx, by + 3, Math.round(barW * spRatio), 2).fill(
+      skillOn ? 0x3ee8ff : skillReady ? 0xfbbf24 : 0x818cf8,
+    );
   }
 
   private drawVfx(dtSeconds: number): void {
@@ -578,23 +657,38 @@ export class GameRenderer {
         } else {
           pts.push({ x: fx2, y: fy2 });
         }
-
         for (let p = 0; p < pts.length - 1; p++) {
           const a = pts[p];
           const b = pts[p + 1];
           const mx = (a.x + b.x) / 2 + (Math.random() - 0.5) * 10;
           const my = (a.y + b.y) / 2 + (Math.random() - 0.5) * 10;
-          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({
-            width: 3,
-            color: fx.color,
-            alpha: alpha * 0.7,
-          });
-          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({
-            width: 1,
-            color: 0xffffff,
-            alpha,
-          });
+          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({ width: 3, color: fx.color, alpha: alpha * 0.7 });
+          g.moveTo(a.x, a.y).lineTo(mx, my).lineTo(b.x, b.y).stroke({ width: 1, color: 0xffffff, alpha });
         }
+      } else if (fx.kind === 'laser') {
+        g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 5, color: fx.color, alpha: alpha * 0.55 });
+        g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 2, color: 0xffffff, alpha });
+        g.circle(fx2, fy2, 4).fill({ color: fx.color, alpha });
+      } else if (fx.kind === 'mortar') {
+        const rad = (fx.radius ?? 1.3) * ts * (1 - alpha * 0.55);
+        g.circle(fx2, fy2, rad).fill({ color: fx.color, alpha: alpha * 0.28 });
+        g.circle(fx2, fy2, rad).stroke({ width: 2, color: 0xfef08a, alpha });
+      } else if (fx.kind === 'gravity') {
+        const rad = (fx.radius ?? 1.5) * ts * alpha;
+        g.circle(fx2, fy2, rad).stroke({ width: 2, color: fx.color, alpha });
+        g.circle(fx2, fy2, rad * 0.55).stroke({ width: 1.5, color: 0xddd6fe, alpha });
+      } else if (fx.kind === 'poison') {
+        const rad = (fx.radius ?? 1.4) * ts * (0.7 + (1 - alpha) * 0.3);
+        g.circle(fx2, fy2, rad).fill({ color: fx.color, alpha: alpha * 0.24 });
+        g.circle(fx2, fy2, rad).stroke({ width: 1.5, color: 0xd9f99d, alpha: alpha * 0.8 });
+      } else if (fx.kind === 'ice') {
+        const rad = (fx.radius ? fx.radius * ts : 10) * (1 - alpha * 0.3);
+        g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 2, color: 0x67e8f9, alpha });
+        g.circle(fx2, fy2, rad).stroke({ width: 1.5, color: 0xcffafe, alpha });
+      } else if (fx.kind === 'heal') {
+        g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 2, color: 0x34d399, alpha: alpha * 0.7 });
+        g.rect(fx2 - 4, fy2 - 1, 8, 2).fill({ color: 0xa7f3d0, alpha });
+        g.rect(fx2 - 1, fy2 - 4, 2, 8).fill({ color: 0xa7f3d0, alpha });
       } else if (fx.kind === 'arrow') {
         const t = 1 - alpha;
         const px = fx1 + (fx2 - fx1) * t;
@@ -602,16 +696,14 @@ export class GameRenderer {
         g.moveTo(fx1, fy1).lineTo(px, py).stroke({ width: 2, color: fx.color, alpha: alpha * 0.85 });
         g.circle(px, py, 2.5).fill({ color: 0xffffff, alpha });
       } else if (fx.kind === 'slam') {
-        const r = (1 - alpha) * ts * 0.9 + 4;
-        g.circle(fx1, fy1, r).stroke({ width: 2, color: fx.color, alpha });
+        const r = (1 - alpha) * ts * (fx.radius ?? 1.1) + 4;
+        g.circle(fx1, fy1, r).stroke({ width: 2.5, color: fx.color, alpha });
       } else {
-        // slash
         g.moveTo(fx1, fy1).lineTo(fx2, fy2).stroke({ width: 3, color: fx.color, alpha });
         g.circle(fx2, fy2, 4 * alpha).fill({ color: 0xffffff, alpha });
       }
     }
 
-    // Floating labels
     for (let i = this.floatingLabels.length - 1; i >= 0; i--) {
       const lbl = this.floatingLabels[i];
       lbl.life -= dtSeconds;
